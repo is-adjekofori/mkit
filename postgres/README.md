@@ -88,6 +88,11 @@ preview, err := mkit.PreviewDir("./migrations", postgres.New(), "0001")
   - Editing an existing generated column's expression emits `ALTER COLUMN ... SET EXPRESSION AS (<expr>)` (requires **PostgreSQL 17+**). Removing generation emits `DROP EXPRESSION` (PostgreSQL 13+, preserving existing data).
   - Transitions PostgreSQL cannot perform in place (regular/identity → generated expression, `STORED` ↔ `VIRTUAL`, or simultaneous base-type + expression changes) emit a `-- WARNING:` comment and recreate the column via `DROP COLUMN` + `ADD COLUMN`, automatically dropping and re-creating surviving dependent indexes, unique constraints, primary keys, and foreign keys around the swap.
   - Combining `.Default(...)` with `.AutoIncrement()` or `.Generated*()` is rejected.
+- **Indexes:**
+  - Renders full PostgreSQL `CREATE [UNIQUE] INDEX ... [USING <method>] (<keys>) [INCLUDE (...)] [NULLS NOT DISTINCT] [WHERE <predicate>];` syntax.
+  - Expression keys are wrapped in parentheses (`((lower(email)))`, `((price * quantity) DESC)`) so both function calls and compound expressions are always valid SQL.
+  - `NULLS NOT DISTINCT` requires **PostgreSQL 15+**.
+  - PostgreSQL capability rules are enforced at render time: `UNIQUE`, `ASC`/`DESC`, and `NULLS FIRST`/`NULLS LAST` require `btree` (or default), and `INCLUDE` is rejected for `gin`, `hash`, and `brin` (allowed for `btree`, `gist`, and `spgist`).
 - **Enums:** Rendered as `TEXT` with a named `CHECK` constraint (`chk_<table>_<col>_enum`) instead of `CREATE TYPE ... AS ENUM` so enum values can be added, removed, and rolled back cleanly inside regular transactions.
 - **Deterministic constraint names:** Primary keys (`pk_<table>`), column uniques (`uq_<table>_<col>`), column checks (`chk_<table>_<col>`), and enum checks (`chk_<table>_<col>_enum`) are named deterministically and renamed automatically when their parent table or column is renamed.
 - **Safety comments:**

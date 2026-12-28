@@ -250,7 +250,11 @@ func (d dialect) renderUpStep(s mkit.Step) ([]string, error) {
 
 	case mkit.OpCreateIndex:
 		ix := findIndex(s.After.Table(op.Table), op.Index.Name)
-		return []string{d.renderCreateIndex(op.Table, ix)}, nil
+		stmt, err := d.renderCreateIndex(op.Table, ix)
+		if err != nil {
+			return nil, err
+		}
+		return []string{stmt}, nil
 
 	case mkit.OpDropIndex:
 		return []string{fmt.Sprintf("DROP INDEX %s;", d.quoteIdent(op.Name))}, nil
@@ -350,7 +354,11 @@ func (d dialect) renderDownStep(s mkit.Step) ([]string, error) {
 
 	case mkit.OpDropIndex:
 		ix := findIndex(s.Before.Table(op.Table), op.Name)
-		return []string{d.renderCreateIndex(op.Table, ix)}, nil
+		stmt, err := d.renderCreateIndex(op.Table, ix)
+		if err != nil {
+			return nil, err
+		}
+		return []string{stmt}, nil
 
 	default:
 		return nil, fmt.Errorf("%w: unsupported operation type %q", mkit.ErrInvalidOperation, op.Type)
@@ -388,7 +396,11 @@ func (d dialect) renderCreateTable(tbl *mkit.Table) ([]string, error) {
 	stmts := make([]string, 0, 1+len(tbl.Indexes))
 	stmts = append(stmts, createStmt)
 	for _, ix := range tbl.Indexes {
-		stmts = append(stmts, d.renderCreateIndex(tbl.Name, ix))
+		stmt, err := d.renderCreateIndex(tbl.Name, ix)
+		if err != nil {
+			return nil, err
+		}
+		stmts = append(stmts, stmt)
 	}
 	return stmts, nil
 }
@@ -506,17 +518,129 @@ func (d dialect) renderFKConstraint(fk *mkit.ForeignKey) string {
 	return b.String()
 }
 
-func (d dialect) renderCreateIndex(tableName string, ix *mkit.Index) string {
-	kind := "INDEX"
-	if ix.Unique {
-		kind = "UNIQUE INDEX"
+func (d dialect) renderCreateIndex(tableName string, ix *mkit.Index) (string, error) {
+	if ix == nil {
+		return "", fmt.Errorf("%w: table %q: nil index", mkit.ErrInvalidOperation, tableName)
 	}
-	return fmt.Sprintf("CREATE %s %s ON %s (%s);",
-		kind,
-		d.quoteIdent(ix.Name),
-		d.quoteIdent(tableName),
-		d.quoteIdentList(ix.Columns),
-	)
+	if len(ix.Columns) > 0 && len(ix.Keys) > 0 {
+		return "", fmt.Errorf("%w: table %q, index %q: cannot specify both columns and keys", mkit.ErrInvalidOperation, tableName, ix.Name)
+	}
+
+	var keys []mkit.IndexKey
+	if len(ix.Keys) > 0 {
+		keys = ix.Keys
+	} else {
+		keys = make([]mkit.IndexKey, len(ix.Columns))
+		for i, c := range ix.Columns {
+			keys[i] = mkit.IndexKey{Column: c}
+		}
+	}
+	if len(keys) == 0 {
+		return "", fmt.Errorf("%w: table %q, index %q: index requires at least one column or expression", mkit.ErrInvalidOperation, tableName, ix.Name)
+	}
+
+	method := mkit.IndexMethod(strings.ToLower(strings.TrimSpace(string(ix.Method))))
+	switch method {
+	case "", mkit.IndexBTree, mkit.IndexGIN, mkit.IndexGiST, mkit.IndexSPGiST, mkit.IndexHash, mkit.IndexBRIN:
+	default:
+		return "", fmt.Errorf("%w: table %q, index %q: unsupported postgres index method %q", mkit.ErrInvalidOperation, tableName, ix.Name, ix.Method)
+	}
+
+	if ix.NullsNotDistinct && !ix.Unique {
+		return "", fmt.Errorf("%w: table %q, index %q: NULLS NOT DISTINCT is only valid on UNIQUE indexes", mkit.ErrInvalidOperation, tableName, ix.Name)
+	}
+
+	isBTree := method == "" || method == mkit.IndexBTree
+	if ix.Unique && !isBTree {
+		return "", fmt.Errorf("%w: table %q, index %q: postgres only supports UNIQUE indexes with the btree access method (got %q)", mkit.ErrInvalidOperation, tableName, ix.Name, method)
+	}
+	if len(ix.Include) > 0 && (method == mkit.IndexGIN || method == mkit.IndexHash || method == mkit.IndexBRIN) {
+		return "", fmt.Errorf("%w: table %q, index %q: postgres access method %q does not support INCLUDE columns", mkit.ErrInvalidOperation, tableName, ix.Name, method)
+	}
+
+	renderedKeys := make([]string, len(keys))
+	for i, k := range keys {
+		col := strings.TrimSpace(k.Column)
+		expr := strings.TrimSpace(k.Expr)
+		order := mkit.SortOrder(strings.ToLower(strings.TrimSpace(string(k.Order))))
+		nulls := mkit.NullsOrder(strings.ToLower(strings.TrimSpace(string(k.Nulls))))
+		opClass := strings.TrimSpace(k.OpClass)
+
+		if (col == "" && expr == "") || (col != "" && expr != "") {
+			return "", fmt.Errorf("%w: table %q, index %q: key #%d must specify either column or expr", mkit.ErrInvalidOperation, tableName, ix.Name, i)
+		}
+		if !isBTree && (order != "" || nulls != "") {
+			return "", fmt.Errorf("%w: table %q, index %q: postgres only supports ASC/DESC and NULLS ordering with the btree access method (got %q)", mkit.ErrInvalidOperation, tableName, ix.Name, method)
+		}
+
+		var kb strings.Builder
+		if col != "" {
+			kb.WriteString(d.quoteIdent(col))
+		} else {
+			fmt.Fprintf(&kb, "(%s)", expr)
+		}
+		if opClass != "" {
+			kb.WriteByte(' ')
+			kb.WriteString(opClass)
+		}
+		switch order {
+		case "":
+		case mkit.SortAsc:
+			kb.WriteString(" ASC")
+		case mkit.SortDesc:
+			kb.WriteString(" DESC")
+		default:
+			return "", fmt.Errorf("%w: table %q, index %q: invalid sort order %q", mkit.ErrInvalidOperation, tableName, ix.Name, k.Order)
+		}
+		switch nulls {
+		case "":
+		case mkit.NullsFirst:
+			kb.WriteString(" NULLS FIRST")
+		case mkit.NullsLast:
+			kb.WriteString(" NULLS LAST")
+		default:
+			return "", fmt.Errorf("%w: table %q, index %q: invalid nulls order %q", mkit.ErrInvalidOperation, tableName, ix.Name, k.Nulls)
+		}
+		renderedKeys[i] = kb.String()
+	}
+
+	var b strings.Builder
+	if ix.Unique {
+		b.WriteString("CREATE UNIQUE INDEX ")
+	} else {
+		b.WriteString("CREATE INDEX ")
+	}
+	fmt.Fprintf(&b, "%s ON %s", d.quoteIdent(ix.Name), d.quoteIdent(tableName))
+	if method != "" {
+		fmt.Fprintf(&b, " USING %s", method)
+	}
+	fmt.Fprintf(&b, " (%s)", strings.Join(renderedKeys, ", "))
+	if len(ix.Include) > 0 {
+		fmt.Fprintf(&b, " INCLUDE (%s)", d.quoteIdentList(ix.Include))
+	}
+	if ix.NullsNotDistinct {
+		b.WriteString(" NULLS NOT DISTINCT")
+	}
+	if where := strings.TrimSpace(ix.Where); where != "" {
+		fmt.Fprintf(&b, " WHERE %s", where)
+	}
+	b.WriteByte(';')
+	return b.String(), nil
+}
+
+func indexReferencesColumn(ix *mkit.Index, colName string) bool {
+	if ix == nil {
+		return false
+	}
+	if slices.Contains(ix.Columns, colName) || slices.Contains(ix.Include, colName) {
+		return true
+	}
+	for _, k := range ix.Keys {
+		if k.Column == colName {
+			return true
+		}
+	}
+	return false
 }
 
 func (d dialect) renderRenameTableUp(beforeTbl *mkit.Table, from, to string) []string {
@@ -788,7 +912,7 @@ func (d dialect) renderRecreateGeneratedColumn(tableName string, beforeSchema *m
 				}
 			}
 			for _, ix := range beforeTbl.Indexes {
-				if slices.Contains(ix.Columns, newCol.Name) {
+				if indexReferencesColumn(ix, newCol.Name) {
 					depIndexes = append(depIndexes, ix)
 				}
 			}
@@ -837,7 +961,11 @@ func (d dialect) renderRecreateGeneratedColumn(tableName string, beforeSchema *m
 			tblQ, d.quoteIdent(u.Name), d.quoteIdentList(u.Columns)))
 	}
 	for _, ix := range depIndexes {
-		stmts = append(stmts, d.renderCreateIndex(tableName, ix))
+		stmt, err := d.renderCreateIndex(tableName, ix)
+		if err != nil {
+			return nil, err
+		}
+		stmts = append(stmts, stmt)
 	}
 	for _, fk := range depOwnFKs {
 		stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s ADD %s;", tblQ, d.renderFKConstraint(fk)))

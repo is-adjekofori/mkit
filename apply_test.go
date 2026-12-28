@@ -2,6 +2,7 @@ package mkit_test
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -353,6 +354,209 @@ func TestApply_HandEditedValidationErrors(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := mkit.Apply(tc.base, tc.cl)
+			if err == nil {
+				t.Fatalf("expected error containing %q, got nil", tc.wantMsg)
+			}
+			if !errors.Is(err, mkit.ErrInvalidOperation) {
+				t.Errorf("error %v does not wrap ErrInvalidOperation", err)
+			}
+			if !strings.Contains(err.Error(), tc.wantMsg) {
+				t.Errorf("error = %q, want substring %q", err.Error(), tc.wantMsg)
+			}
+		})
+	}
+}
+
+func TestApply_AdvancedIndexes(t *testing.T) {
+	base := mustCollect(t, migratorFunc(func(t *mkit.TableBuilder) {
+		t.TableName("posts")
+		t.Int64Column("id").PrimaryKey()
+		t.Int64Column("user_id").NotNull()
+		t.StringColumn("title").NotNull()
+		t.StringColumn("slug").NotNull()
+		t.DateTimeColumn("created_at").NotNull()
+		t.DateTimeColumn("deleted_at")
+	}))
+
+	cl := &mkit.Changelog{
+		Version: mkit.ChangelogVersion,
+		Operations: []mkit.Operation{
+			{
+				Type:  mkit.OpCreateIndex,
+				Table: "posts",
+				Index: &mkit.Index{
+					Name: "idx_posts_feed",
+					Keys: []mkit.IndexKey{
+						{Column: "user_id"},
+						{Column: "created_at", Order: mkit.SortDesc, Nulls: mkit.NullsLast},
+					},
+					Include: []string{"title"},
+					Where:   "deleted_at IS NULL",
+				},
+			},
+			{
+				Type:  mkit.OpCreateIndex,
+				Table: "posts",
+				Index: &mkit.Index{
+					Name:             "uidx_posts_lower_slug",
+					Keys:             []mkit.IndexKey{{Expr: "lower(slug)"}},
+					Unique:           true,
+					NullsNotDistinct: true,
+					Include:          []string{"slug"},
+				},
+			},
+		},
+	}
+
+	// YAML round-trip check.
+	raw, err := mkit.MarshalChangelog(cl)
+	if err != nil {
+		t.Fatalf("MarshalChangelog: %v", err)
+	}
+	parsed, err := mkit.UnmarshalChangelog(raw)
+	if err != nil {
+		t.Fatalf("UnmarshalChangelog: %v", err)
+	}
+
+	after, err := mkit.Apply(base, parsed)
+	if err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+
+	// Dropping a column referenced in Keys must fail.
+	_, err = mkit.Apply(after, &mkit.Changelog{
+		Version: mkit.ChangelogVersion,
+		Operations: []mkit.Operation{
+			{Type: mkit.OpDropColumn, Table: "posts", ColumnName: "created_at"},
+		},
+	})
+	if !errors.Is(err, mkit.ErrInvalidOperation) || !strings.Contains(err.Error(), `referenced by index "idx_posts_feed"`) {
+		t.Fatalf("expected drop column blocked by Keys reference, got %v", err)
+	}
+
+	// Dropping a column referenced in Include must fail.
+	_, err = mkit.Apply(after, &mkit.Changelog{
+		Version: mkit.ChangelogVersion,
+		Operations: []mkit.Operation{
+			{Type: mkit.OpDropColumn, Table: "posts", ColumnName: "title"},
+		},
+	})
+	if !errors.Is(err, mkit.ErrInvalidOperation) || !strings.Contains(err.Error(), `referenced by index "idx_posts_feed"`) {
+		t.Fatalf("expected drop column blocked by Include reference, got %v", err)
+	}
+
+	// Renaming columns propagates into both Keys and Include.
+	renamed, err := mkit.Apply(after, &mkit.Changelog{
+		Version: mkit.ChangelogVersion,
+		Operations: []mkit.Operation{
+			{Type: mkit.OpRenameColumn, Table: "posts", From: "created_at", To: "published_at"},
+			{Type: mkit.OpRenameColumn, Table: "posts", From: "title", To: "headline"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Apply rename columns: %v", err)
+	}
+	var feed *mkit.Index
+	for _, ix := range renamed.Table("posts").Indexes {
+		if ix.Name == "idx_posts_feed" {
+			feed = ix
+		}
+	}
+	if feed == nil ||
+		!slices.Equal(feed.Keys, []mkit.IndexKey{
+			{Column: "user_id"},
+			{Column: "published_at", Order: mkit.SortDesc, Nulls: mkit.NullsLast},
+		}) ||
+		!slices.Equal(feed.Include, []string{"headline"}) {
+		t.Fatalf("renamed idx_posts_feed = %+v", feed)
+	}
+
+	// Hand-edited invalid index operations must be rejected cleanly.
+	invalid := []struct {
+		name    string
+		ix      *mkit.Index
+		wantMsg string
+	}{
+		{
+			name: "both columns and keys",
+			ix: &mkit.Index{
+				Name:    "idx_bad",
+				Columns: []string{"user_id"},
+				Keys:    []mkit.IndexKey{{Column: "user_id"}},
+			},
+			wantMsg: "cannot specify both columns and keys",
+		},
+		{
+			name: "key with both column and expr",
+			ix: &mkit.Index{
+				Name: "idx_bad",
+				Keys: []mkit.IndexKey{{Column: "slug", Expr: "lower(slug)"}},
+			},
+			wantMsg: "cannot specify both column and expr",
+		},
+		{
+			name: "key with neither column nor expr",
+			ix: &mkit.Index{
+				Name: "idx_bad",
+				Keys: []mkit.IndexKey{{Order: mkit.SortDesc}},
+			},
+			wantMsg: "must specify either column or expr",
+		},
+		{
+			name: "invalid sort order",
+			ix: &mkit.Index{
+				Name: "idx_bad",
+				Keys: []mkit.IndexKey{{Column: "user_id", Order: "sideways"}},
+			},
+			wantMsg: `invalid sort order "sideways"`,
+		},
+		{
+			name: "invalid nulls order",
+			ix: &mkit.Index{
+				Name: "idx_bad",
+				Keys: []mkit.IndexKey{{Column: "user_id", Nulls: "middle"}},
+			},
+			wantMsg: `invalid nulls order "middle"`,
+		},
+		{
+			name: "unsupported method",
+			ix: &mkit.Index{
+				Name:    "idx_bad",
+				Columns: []string{"user_id"},
+				Method:  "unknown",
+			},
+			wantMsg: `unsupported access method "unknown"`,
+		},
+		{
+			name: "nulls_not_distinct on non-unique",
+			ix: &mkit.Index{
+				Name:             "idx_bad",
+				Columns:          []string{"user_id"},
+				NullsNotDistinct: true,
+			},
+			wantMsg: "nulls_not_distinct is only valid on unique indexes",
+		},
+		{
+			name: "include overlaps key column",
+			ix: &mkit.Index{
+				Name:    "idx_bad",
+				Columns: []string{"user_id"},
+				Include: []string{"user_id"},
+			},
+			wantMsg: `include column "user_id" is already an index key column`,
+		},
+	}
+
+	for _, tc := range invalid {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := mkit.Apply(base, &mkit.Changelog{
+				Version: mkit.ChangelogVersion,
+				Operations: []mkit.Operation{{
+					Type:  mkit.OpCreateIndex,
+					Table: "posts",
+					Index: tc.ix,
+				}},
+			})
 			if err == nil {
 				t.Fatalf("expected error containing %q, got nil", tc.wantMsg)
 			}

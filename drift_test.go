@@ -298,3 +298,89 @@ func TestCheckDrift_GeneratedColumns(t *testing.T) {
 		}
 	}
 }
+
+func TestCheckDrift_AdvancedIndexes(t *testing.T) {
+	dir := t.TempDir()
+
+	v1 := migratorFunc(func(t *mkit.TableBuilder) {
+		t.TableName("posts")
+		t.Int64Column("id").PrimaryKey()
+		t.Int64Column("user_id").NotNull()
+		t.StringColumn("title").NotNull()
+		t.StringColumn("slug").NotNull()
+		t.JSONColumn("metadata")
+		t.DateTimeColumn("created_at").NotNull()
+		t.DateTimeColumn("deleted_at")
+
+		t.Index("idx_posts_feed", "user_id", "created_at")
+		t.UniqueIndex("uidx_posts_slug", "slug")
+		t.Index("idx_posts_meta", "metadata").Method(mkit.IndexGIN)
+	})
+	if _, err := mkit.Generate(dir, "init", []mkit.Migrator{v1}, nil, mkit.GenerateOptions{}); err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+
+	// Equivalent fluent Col() + explicit IndexBTree must report zero drift.
+	v1Equiv := migratorFunc(func(t *mkit.TableBuilder) {
+		t.TableName("posts")
+		t.Int64Column("id").PrimaryKey()
+		t.Int64Column("user_id").NotNull()
+		t.StringColumn("title").NotNull()
+		t.StringColumn("slug").NotNull()
+		t.JSONColumn("metadata")
+		t.DateTimeColumn("created_at").NotNull()
+		t.DateTimeColumn("deleted_at")
+
+		t.Index("idx_posts_feed").Col("user_id").Col("created_at").Method(mkit.IndexBTree)
+		t.UniqueIndex("uidx_posts_slug").Col("slug")
+		t.Index("idx_posts_meta", "metadata").Method(mkit.IndexGIN)
+	})
+	report, err := mkit.CheckDriftDir(dir, v1Equiv)
+	if err != nil {
+		t.Fatalf("CheckDriftDir equiv: %v", err)
+	}
+	if report.HasDrift() {
+		t.Fatalf("expected zero drift for equivalent index declarations, got:\n%s", report.String())
+	}
+
+	// Evolving index options reports readable diff summaries.
+	v2 := migratorFunc(func(t *mkit.TableBuilder) {
+		t.TableName("posts")
+		t.Int64Column("id").PrimaryKey()
+		t.Int64Column("user_id").NotNull()
+		t.StringColumn("title").NotNull()
+		t.StringColumn("slug").NotNull()
+		t.JSONColumn("metadata")
+		t.DateTimeColumn("created_at").NotNull()
+		t.DateTimeColumn("deleted_at")
+
+		t.Index("idx_posts_feed").
+			Col("user_id").
+			Col("created_at").Desc().NullsLast().
+			Include("title").
+			Where("deleted_at IS NULL")
+		t.UniqueIndex("uidx_posts_slug").
+			Expr("lower(slug)").
+			NullsNotDistinct()
+		t.Index("idx_posts_meta", "metadata").
+			Method(mkit.IndexGIN).
+			OpClass("jsonb_path_ops")
+	})
+	report, err = mkit.CheckDriftDir(dir, v2)
+	if err != nil {
+		t.Fatalf("CheckDriftDir v2: %v", err)
+	}
+	if !report.HasDrift() {
+		t.Fatal("expected drift for modified indexes")
+	}
+	out := report.String()
+	for _, want := range []string{
+		`index "idx_posts_feed" differs (index (user_id, created_at) in changelogs -> index (user_id, created_at DESC NULLS LAST) INCLUDE (title) WHERE deleted_at IS NULL in models)`,
+		`index "uidx_posts_slug" differs (unique index (slug) in changelogs -> unique index ((lower(slug))) NULLS NOT DISTINCT in models)`,
+		`index "idx_posts_meta" differs (index USING gin (metadata) in changelogs -> index USING gin (metadata jsonb_path_ops) in models)`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("drift report missing %q\nfull report:\n%s", want, out)
+		}
+	}
+}

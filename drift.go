@@ -587,11 +587,48 @@ func formatIndex(ix *Index) string {
 	if ix == nil {
 		return "unknown"
 	}
-	prefix := "index"
+	var b strings.Builder
 	if ix.Unique {
-		prefix = "unique index"
+		b.WriteString("unique index")
+	} else {
+		b.WriteString("index")
 	}
-	return fmt.Sprintf("%s %s", prefix, formatColList(ix.Columns))
+	if ix.Method != "" && ix.Method != IndexBTree {
+		fmt.Fprintf(&b, " USING %s", ix.Method)
+	}
+	keys := effectiveIndexKeys(ix)
+	keyParts := make([]string, len(keys))
+	for i, k := range keys {
+		var kb strings.Builder
+		if k.Column != "" {
+			kb.WriteString(k.Column)
+		} else {
+			fmt.Fprintf(&kb, "(%s)", k.Expr)
+		}
+		if k.OpClass != "" {
+			kb.WriteByte(' ')
+			kb.WriteString(k.OpClass)
+		}
+		if k.Order != "" {
+			kb.WriteByte(' ')
+			kb.WriteString(strings.ToUpper(string(k.Order)))
+		}
+		if k.Nulls != "" {
+			fmt.Fprintf(&kb, " NULLS %s", strings.ToUpper(string(k.Nulls)))
+		}
+		keyParts[i] = kb.String()
+	}
+	fmt.Fprintf(&b, " (%s)", strings.Join(keyParts, ", "))
+	if len(ix.Include) > 0 {
+		fmt.Fprintf(&b, " INCLUDE %s", formatColList(ix.Include))
+	}
+	if ix.NullsNotDistinct {
+		b.WriteString(" NULLS NOT DISTINCT")
+	}
+	if ix.Where != "" {
+		fmt.Fprintf(&b, " WHERE %s", ix.Where)
+	}
+	return b.String()
 }
 
 func findUnique(tbl *Table, name string) *UniqueConstraint {

@@ -18,9 +18,11 @@ type Migrator interface {
 
 // TableBuilder declares the current schema state of a single database table.
 //
-// Column methods return a [*ColumnBuilder] for fluent constraint chaining, and
+// Column methods return a [*ColumnBuilder] for fluent constraint chaining,
 // [TableBuilder.ForeignKey] returns a [*ForeignKeyBuilder] for referential
-// actions and constraint naming. Columns are nullable by default unless
+// actions and constraint naming, and [TableBuilder.Index] /
+// [TableBuilder.UniqueIndex] return an [*IndexBuilder] for fluent index
+// configuration. Columns are nullable by default unless
 // [ColumnBuilder.NotNull] or [ColumnBuilder.PrimaryKey] is called.
 type TableBuilder struct {
 	name        string
@@ -30,7 +32,7 @@ type TableBuilder struct {
 	uniques     []*UniqueConstraint
 	checks      []*CheckConstraint
 	foreignKeys []*ForeignKey
-	indexes     []*Index
+	indexes     []*IndexBuilder
 	errs        []error
 }
 
@@ -161,24 +163,43 @@ func (tb *TableBuilder) ForeignKey(column, refTable, refColumn string) *ForeignK
 	return &ForeignKeyBuilder{fk: fk}
 }
 
-// Index declares a non-unique index across columns. Pass an empty name to
-// generate a deterministic default name.
-func (tb *TableBuilder) Index(name string, columns ...string) {
-	tb.indexes = append(tb.indexes, &Index{
-		Name:    strings.TrimSpace(name),
-		Columns: trimSlice(columns),
-		Unique:  false,
-	})
+func (tb *TableBuilder) addIndex(name string, unique bool, columns []string) *IndexBuilder {
+	ib := &IndexBuilder{
+		name:   strings.TrimSpace(name),
+		unique: unique,
+	}
+	for _, c := range columns {
+		trimmed := strings.TrimSpace(c)
+		if trimmed == "" {
+			ib.errs = append(ib.errs, fmt.Errorf("index contains an empty column name"))
+			continue
+		}
+		ib.keys = append(ib.keys, IndexKey{Column: trimmed})
+	}
+	tb.indexes = append(tb.indexes, ib)
+	return ib
 }
 
-// UniqueIndex declares a unique index across columns. Pass an empty name to
-// generate a deterministic default name.
-func (tb *TableBuilder) UniqueIndex(name string, columns ...string) {
-	tb.indexes = append(tb.indexes, &Index{
-		Name:    strings.TrimSpace(name),
-		Columns: trimSlice(columns),
-		Unique:  true,
-	})
+// Index declares a non-unique index across columns or expressions and returns
+// an [*IndexBuilder] for further configuration (ordering, operator classes,
+// access method, INCLUDE covering columns, and WHERE predicates).
+//
+// Pass an empty name to generate a deterministic default name
+// (idx_<table>_<cols>) for column-only indexes. Expression indexes require an
+// explicit name.
+func (tb *TableBuilder) Index(name string, columns ...string) *IndexBuilder {
+	return tb.addIndex(name, false, columns)
+}
+
+// UniqueIndex declares a unique index across columns or expressions and returns
+// an [*IndexBuilder] for further configuration (including
+// [IndexBuilder.NullsNotDistinct]).
+//
+// Pass an empty name to generate a deterministic default name
+// (uidx_<table>_<cols>) for column-only indexes. Expression indexes require an
+// explicit name.
+func (tb *TableBuilder) UniqueIndex(name string, columns ...string) *IndexBuilder {
+	return tb.addIndex(name, true, columns)
 }
 
 // Check declares a table-level CHECK constraint with a raw SQL expression. Pass
@@ -300,6 +321,155 @@ func (cb *ColumnBuilder) GeneratedIdentity(always bool) *ColumnBuilder {
 // refTable(refColumn) and returns a [*ForeignKeyBuilder] for actions and naming.
 func (cb *ColumnBuilder) References(refTable, refColumn string) *ForeignKeyBuilder {
 	return cb.tb.ForeignKey(cb.col.Name, refTable, refColumn)
+}
+
+// IndexBuilder configures index keys, ordering, operator classes, access
+// methods, covering columns, NULLS NOT DISTINCT, and partial predicates via
+// fluent method chaining.
+//
+// Key-level modifiers ([IndexBuilder.Asc], [IndexBuilder.Desc],
+// [IndexBuilder.NullsFirst], [IndexBuilder.NullsLast], and
+// [IndexBuilder.OpClass]) apply to the most recently added key (whether
+// supplied to [TableBuilder.Index]/[TableBuilder.UniqueIndex],
+// [IndexBuilder.Col], or [IndexBuilder.Expr]).
+type IndexBuilder struct {
+	name             string
+	unique           bool
+	nullsNotDistinct bool
+	method           IndexMethod
+	keys             []IndexKey
+	include          []string
+	where            string
+	errs             []error
+}
+
+func (ib *IndexBuilder) lastKey(methodName string) *IndexKey {
+	if len(ib.keys) == 0 {
+		ib.errs = append(ib.errs, fmt.Errorf("%s must follow a column or expression key", methodName))
+		return nil
+	}
+	return &ib.keys[len(ib.keys)-1]
+}
+
+// Col appends a column key to the index.
+func (ib *IndexBuilder) Col(name string) *IndexBuilder {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" {
+		ib.errs = append(ib.errs, fmt.Errorf("Col name must not be empty"))
+		return ib
+	}
+	ib.keys = append(ib.keys, IndexKey{Column: trimmed})
+	return ib
+}
+
+// Expr appends a raw SQL expression key to the index (for example,
+// "lower(email)" or "price * quantity"). Expression indexes require an
+// explicit index name.
+func (ib *IndexBuilder) Expr(expr string) *IndexBuilder {
+	trimmed := strings.TrimSpace(expr)
+	if trimmed == "" {
+		ib.errs = append(ib.errs, fmt.Errorf("Expr expression must not be empty"))
+		return ib
+	}
+	ib.keys = append(ib.keys, IndexKey{Expr: trimmed})
+	return ib
+}
+
+// Asc sets ascending sort order (ASC) on the most recently added key.
+func (ib *IndexBuilder) Asc() *IndexBuilder {
+	if k := ib.lastKey("Asc"); k != nil {
+		k.Order = SortAsc
+	}
+	return ib
+}
+
+// Desc sets descending sort order (DESC) on the most recently added key.
+func (ib *IndexBuilder) Desc() *IndexBuilder {
+	if k := ib.lastKey("Desc"); k != nil {
+		k.Order = SortDesc
+	}
+	return ib
+}
+
+// NullsFirst sorts NULL values before non-NULL values (NULLS FIRST) on the
+// most recently added key.
+func (ib *IndexBuilder) NullsFirst() *IndexBuilder {
+	if k := ib.lastKey("NullsFirst"); k != nil {
+		k.Nulls = NullsFirst
+	}
+	return ib
+}
+
+// NullsLast sorts NULL values after non-NULL values (NULLS LAST) on the most
+// recently added key.
+func (ib *IndexBuilder) NullsLast() *IndexBuilder {
+	if k := ib.lastKey("NullsLast"); k != nil {
+		k.Nulls = NullsLast
+	}
+	return ib
+}
+
+// OpClass sets the operator class (for example, "jsonb_path_ops" or
+// "varchar_pattern_ops") on the most recently added key.
+func (ib *IndexBuilder) OpClass(name string) *IndexBuilder {
+	k := ib.lastKey("OpClass")
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" {
+		ib.errs = append(ib.errs, fmt.Errorf("OpClass name must not be empty"))
+		return ib
+	}
+	if k != nil {
+		k.OpClass = trimmed
+	}
+	return ib
+}
+
+// Method sets the index access method (for example, [IndexGIN], [IndexGiST],
+// [IndexSPGiST], [IndexHash], [IndexBRIN], or [IndexBTree]).
+func (ib *IndexBuilder) Method(method IndexMethod) *IndexBuilder {
+	trimmed := IndexMethod(strings.ToLower(strings.TrimSpace(string(method))))
+	if trimmed == "" {
+		ib.errs = append(ib.errs, fmt.Errorf("Method must not be empty"))
+		return ib
+	}
+	ib.method = trimmed
+	return ib
+}
+
+// Include appends non-key covering columns (SQL: INCLUDE (...)) so queries
+// reading those columns can be answered via index-only scans.
+func (ib *IndexBuilder) Include(columns ...string) *IndexBuilder {
+	if len(columns) == 0 {
+		ib.errs = append(ib.errs, fmt.Errorf("Include requires at least one column"))
+		return ib
+	}
+	for _, c := range columns {
+		trimmed := strings.TrimSpace(c)
+		if trimmed == "" {
+			ib.errs = append(ib.errs, fmt.Errorf("Include contains an empty column name"))
+			continue
+		}
+		ib.include = append(ib.include, trimmed)
+	}
+	return ib
+}
+
+// Where sets a partial (filtered) index predicate (SQL: WHERE <predicate>).
+func (ib *IndexBuilder) Where(predicate string) *IndexBuilder {
+	trimmed := strings.TrimSpace(predicate)
+	if trimmed == "" {
+		ib.errs = append(ib.errs, fmt.Errorf("Where predicate must not be empty"))
+		return ib
+	}
+	ib.where = trimmed
+	return ib
+}
+
+// NullsNotDistinct treats NULL values as equal in a unique index
+// (SQL: NULLS NOT DISTINCT; PostgreSQL 15+). Valid only on unique indexes.
+func (ib *IndexBuilder) NullsNotDistinct() *IndexBuilder {
+	ib.nullsNotDistinct = true
+	return ib
 }
 
 // ForeignKeyBuilder configures referential actions and naming on a foreign key

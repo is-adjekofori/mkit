@@ -619,3 +619,291 @@ func TestCollect_GeneratedColumns(t *testing.T) {
 		})
 	}
 }
+
+func TestCollect_AdvancedIndexes(t *testing.T) {
+	model := migratorFunc(func(t *mkit.TableBuilder) {
+		t.TableName("posts")
+		t.Int64Column("id").PrimaryKey()
+		t.Int64Column("user_id").NotNull()
+		t.StringColumn("slug").NotNull()
+		t.StringColumn("title").NotNull()
+		t.JSONColumn("metadata")
+		t.DateTimeColumn("created_at").NotNull()
+		t.DateTimeColumn("deleted_at")
+
+		// Plain fluent Col() canonicalizes to Columns with auto default name.
+		t.Index("").Col("user_id").Col("slug")
+
+		// Ordered + NULLS + covering + partial index.
+		t.Index("idx_posts_feed").
+			Col("user_id").
+			Col("created_at").Desc().NullsLast().
+			Include("title").
+			Where(" deleted_at IS NULL ")
+
+		// Unnamed column-only ordered index gets automatic default name.
+		t.Index("").Col("created_at").Asc().NullsFirst()
+
+		// Partial unique index with NULLS NOT DISTINCT.
+		t.UniqueIndex("uidx_posts_active_slug", "user_id", "slug").
+			NullsNotDistinct().
+			Where("deleted_at IS NULL")
+
+		// Access method + OpClass chained on positional column.
+		t.Index("idx_posts_meta", "metadata").
+			Method(mkit.IndexGIN).
+			OpClass("jsonb_path_ops")
+
+		// Expression index including the raw column for index-only scans.
+		t.UniqueIndex("uidx_posts_lower_slug").
+			Expr(" lower(slug) ").
+			Include("slug")
+	})
+
+	schema, err := mkit.Collect(model)
+	if err != nil {
+		t.Fatalf("Collect: %v", err)
+	}
+	tbl := schema.Table("posts")
+	byName := make(map[string]*mkit.Index, len(tbl.Indexes))
+	for _, ix := range tbl.Indexes {
+		byName[ix.Name] = ix
+	}
+
+	plain := byName["idx_posts_user_id_slug"]
+	if plain == nil || !slices.Equal(plain.Columns, []string{"user_id", "slug"}) || len(plain.Keys) != 0 {
+		t.Fatalf("plain fluent index = %+v, want Columns=[user_id slug] and empty Keys", plain)
+	}
+
+	feed := byName["idx_posts_feed"]
+	if feed == nil || len(feed.Columns) != 0 ||
+		!slices.Equal(feed.Keys, []mkit.IndexKey{
+			{Column: "user_id"},
+			{Column: "created_at", Order: mkit.SortDesc, Nulls: mkit.NullsLast},
+		}) ||
+		!slices.Equal(feed.Include, []string{"title"}) ||
+		feed.Where != "deleted_at IS NULL" {
+		t.Fatalf("idx_posts_feed = %+v", feed)
+	}
+
+	autoOrdered := byName["idx_posts_created_at"]
+	if autoOrdered == nil || !slices.Equal(autoOrdered.Keys, []mkit.IndexKey{
+		{Column: "created_at", Order: mkit.SortAsc, Nulls: mkit.NullsFirst},
+	}) {
+		t.Fatalf("idx_posts_created_at = %+v", autoOrdered)
+	}
+
+	activeSlug := byName["uidx_posts_active_slug"]
+	if activeSlug == nil || !activeSlug.Unique || !activeSlug.NullsNotDistinct ||
+		!slices.Equal(activeSlug.Columns, []string{"user_id", "slug"}) ||
+		activeSlug.Where != "deleted_at IS NULL" {
+		t.Fatalf("uidx_posts_active_slug = %+v", activeSlug)
+	}
+
+	meta := byName["idx_posts_meta"]
+	if meta == nil || meta.Method != mkit.IndexGIN ||
+		!slices.Equal(meta.Keys, []mkit.IndexKey{{Column: "metadata", OpClass: "jsonb_path_ops"}}) {
+		t.Fatalf("idx_posts_meta = %+v", meta)
+	}
+
+	lowerSlug := byName["uidx_posts_lower_slug"]
+	if lowerSlug == nil || !lowerSlug.Unique ||
+		!slices.Equal(lowerSlug.Keys, []mkit.IndexKey{{Expr: "lower(slug)"}}) ||
+		!slices.Equal(lowerSlug.Include, []string{"slug"}) {
+		t.Fatalf("uidx_posts_lower_slug = %+v", lowerSlug)
+	}
+
+	invalid := []struct {
+		name    string
+		fn      func(t *mkit.TableBuilder)
+		wantMsg string
+	}{
+		{
+			name: "unnamed expression index",
+			fn: func(t *mkit.TableBuilder) {
+				t.TableName("posts")
+				t.StringColumn("slug")
+				t.Index("").Expr("lower(slug)")
+			},
+			wantMsg: "expression index requires an explicit name",
+		},
+		{
+			name: "index with no keys",
+			fn: func(t *mkit.TableBuilder) {
+				t.TableName("posts")
+				t.StringColumn("slug")
+				t.Index("idx_empty").Where("slug IS NOT NULL")
+			},
+			wantMsg: "requires at least one column or expression",
+		},
+		{
+			name: "positional empty column name",
+			fn: func(t *mkit.TableBuilder) {
+				t.TableName("posts")
+				t.StringColumn("slug")
+				t.Index("idx_bad", "")
+			},
+			wantMsg: "empty column name",
+		},
+		{
+			name: "Desc before any key",
+			fn: func(t *mkit.TableBuilder) {
+				t.TableName("posts")
+				t.StringColumn("slug")
+				t.Index("idx_bad").Desc().Col("slug")
+			},
+			wantMsg: "Desc must follow a column or expression key",
+		},
+		{
+			name: "OpClass before any key",
+			fn: func(t *mkit.TableBuilder) {
+				t.TableName("posts")
+				t.JSONColumn("meta")
+				t.Index("idx_bad").OpClass("jsonb_path_ops").Col("meta")
+			},
+			wantMsg: "OpClass must follow a column or expression key",
+		},
+		{
+			name: "empty Col name",
+			fn: func(t *mkit.TableBuilder) {
+				t.TableName("posts")
+				t.StringColumn("slug")
+				t.Index("idx_bad").Col(" ")
+			},
+			wantMsg: "Col name must not be empty",
+		},
+		{
+			name: "empty Expr",
+			fn: func(t *mkit.TableBuilder) {
+				t.TableName("posts")
+				t.StringColumn("slug")
+				t.Index("idx_bad").Expr(" ")
+			},
+			wantMsg: "Expr expression must not be empty",
+		},
+		{
+			name: "empty OpClass",
+			fn: func(t *mkit.TableBuilder) {
+				t.TableName("posts")
+				t.StringColumn("slug")
+				t.Index("idx_bad", "slug").OpClass(" ")
+			},
+			wantMsg: "OpClass name must not be empty",
+		},
+		{
+			name: "empty Where",
+			fn: func(t *mkit.TableBuilder) {
+				t.TableName("posts")
+				t.StringColumn("slug")
+				t.Index("idx_bad", "slug").Where(" ")
+			},
+			wantMsg: "Where predicate must not be empty",
+		},
+		{
+			name: "empty Method",
+			fn: func(t *mkit.TableBuilder) {
+				t.TableName("posts")
+				t.StringColumn("slug")
+				t.Index("idx_bad", "slug").Method(" ")
+			},
+			wantMsg: "Method must not be empty",
+		},
+		{
+			name: "unsupported Method",
+			fn: func(t *mkit.TableBuilder) {
+				t.TableName("posts")
+				t.StringColumn("slug")
+				t.Index("idx_bad", "slug").Method("bogus")
+			},
+			wantMsg: `unsupported access method "bogus"`,
+		},
+		{
+			name: "NullsNotDistinct on non-unique index",
+			fn: func(t *mkit.TableBuilder) {
+				t.TableName("posts")
+				t.StringColumn("slug")
+				t.Index("idx_bad", "slug").NullsNotDistinct()
+			},
+			wantMsg: "nulls_not_distinct is only valid on unique indexes",
+		},
+		{
+			name: "Include with no columns",
+			fn: func(t *mkit.TableBuilder) {
+				t.TableName("posts")
+				t.StringColumn("slug")
+				t.Index("idx_bad", "slug").Include()
+			},
+			wantMsg: "Include requires at least one column",
+		},
+		{
+			name: "Include with empty column name",
+			fn: func(t *mkit.TableBuilder) {
+				t.TableName("posts")
+				t.StringColumn("slug")
+				t.Index("idx_bad", "slug").Include(" ")
+			},
+			wantMsg: "Include contains an empty column name",
+		},
+		{
+			name: "Include unknown column",
+			fn: func(t *mkit.TableBuilder) {
+				t.TableName("posts")
+				t.StringColumn("slug")
+				t.Index("idx_bad", "slug").Include("missing")
+			},
+			wantMsg: `include references unknown column "missing"`,
+		},
+		{
+			name: "Include duplicate column",
+			fn: func(t *mkit.TableBuilder) {
+				t.TableName("posts")
+				t.StringColumn("slug")
+				t.StringColumn("title")
+				t.Index("idx_bad", "slug").Include("title", "title")
+			},
+			wantMsg: `include lists duplicate column "title"`,
+		},
+		{
+			name: "Include overlaps plain key column",
+			fn: func(t *mkit.TableBuilder) {
+				t.TableName("posts")
+				t.StringColumn("slug")
+				t.Index("idx_bad", "slug").Include("slug")
+			},
+			wantMsg: `include column "slug" is already an index key column`,
+		},
+		{
+			name: "duplicate column in Keys",
+			fn: func(t *mkit.TableBuilder) {
+				t.TableName("posts")
+				t.StringColumn("slug")
+				t.Index("idx_bad").Col("slug").Desc().Col("slug")
+			},
+			wantMsg: `lists duplicate column "slug"`,
+		},
+		{
+			name: "duplicate expression in Keys",
+			fn: func(t *mkit.TableBuilder) {
+				t.TableName("posts")
+				t.StringColumn("slug")
+				t.Index("idx_bad").Expr("lower(slug)").Expr("lower(slug)")
+			},
+			wantMsg: `lists duplicate expression "lower(slug)"`,
+		},
+	}
+
+	for _, tc := range invalid {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := mkit.Collect(migratorFunc(tc.fn))
+			if err == nil {
+				t.Fatalf("expected error containing %q, got nil", tc.wantMsg)
+			}
+			if !errors.Is(err, mkit.ErrInvalidSchema) {
+				t.Errorf("error %v does not wrap ErrInvalidSchema", err)
+			}
+			if !strings.Contains(err.Error(), tc.wantMsg) {
+				t.Errorf("error = %q, want substring %q", err.Error(), tc.wantMsg)
+			}
+		})
+	}
+}

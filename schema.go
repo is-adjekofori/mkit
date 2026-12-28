@@ -124,11 +124,88 @@ type ForeignKey struct {
 	OnUpdate  ReferentialAction `yaml:"on_update,omitempty"`
 }
 
-// Index represents a database index across one or more columns.
+// IndexMethod identifies an index access method (for example, btree, gin, gist,
+// spgist, hash, or brin). An empty value represents the database default
+// (typically B-Tree).
+type IndexMethod string
+
+const (
+	IndexBTree  IndexMethod = "btree"
+	IndexGIN    IndexMethod = "gin"
+	IndexGiST   IndexMethod = "gist"
+	IndexSPGiST IndexMethod = "spgist"
+	IndexHash   IndexMethod = "hash"
+	IndexBRIN   IndexMethod = "brin"
+)
+
+func (m IndexMethod) isValid() bool {
+	switch m {
+	case "", IndexBTree, IndexGIN, IndexGiST, IndexSPGiST, IndexHash, IndexBRIN:
+		return true
+	default:
+		return false
+	}
+}
+
+// SortOrder specifies the sort direction for an index key.
+type SortOrder string
+
+const (
+	SortAsc  SortOrder = "asc"
+	SortDesc SortOrder = "desc"
+)
+
+func (o SortOrder) isValid() bool {
+	switch o {
+	case "", SortAsc, SortDesc:
+		return true
+	default:
+		return false
+	}
+}
+
+// NullsOrder specifies where NULL values sort in an index key.
+type NullsOrder string
+
+const (
+	NullsFirst NullsOrder = "first"
+	NullsLast  NullsOrder = "last"
+)
+
+func (n NullsOrder) isValid() bool {
+	switch n {
+	case "", NullsFirst, NullsLast:
+		return true
+	default:
+		return false
+	}
+}
+
+// IndexKey represents a single key entry in an [Index]: either a column name or
+// a raw SQL expression, with optional sort order, NULL ordering, and operator
+// class.
+type IndexKey struct {
+	Column  string     `yaml:"column,omitempty"`
+	Expr    string     `yaml:"expr,omitempty"`
+	Order   SortOrder  `yaml:"order,omitempty"`
+	Nulls   NullsOrder `yaml:"nulls,omitempty"`
+	OpClass string     `yaml:"opclass,omitempty"`
+}
+
+// Index represents a database index across one or more columns or expressions.
+//
+// Plain column-only indexes (with no expressions, ordering, NULL ordering, or
+// operator classes) are stored in Columns for compact, v0.3-compatible YAML.
+// Indexes that use expressions or per-key options are stored in Keys instead.
 type Index struct {
-	Name    string   `yaml:"name"`
-	Columns []string `yaml:"columns"`
-	Unique  bool     `yaml:"unique,omitempty"`
+	Name             string      `yaml:"name"`
+	Columns          []string    `yaml:"columns,omitempty"`
+	Keys             []IndexKey  `yaml:"keys,omitempty"`
+	Unique           bool        `yaml:"unique,omitempty"`
+	NullsNotDistinct bool        `yaml:"nulls_not_distinct,omitempty"`
+	Method           IndexMethod `yaml:"method,omitempty"`
+	Include          []string    `yaml:"include,omitempty"`
+	Where            string      `yaml:"where,omitempty"`
 }
 
 // UniqueConstraint represents a table-level UNIQUE constraint across one or

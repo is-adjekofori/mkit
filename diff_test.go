@@ -763,3 +763,158 @@ func TestDiff_GeneratedColumnsAndAutoIncrementCompatibility(t *testing.T) {
 		t.Fatalf("replayed schema != v2")
 	}
 }
+
+func TestDiff_AdvancedIndexes(t *testing.T) {
+	v1, err := mkit.Collect(migratorFunc(func(t *mkit.TableBuilder) {
+		t.TableName("posts")
+		t.Int64Column("id").PrimaryKey()
+		t.Int64Column("user_id").NotNull()
+		t.StringColumn("title").NotNull()
+		t.StringColumn("slug").NotNull()
+		t.JSONColumn("metadata")
+		t.DateTimeColumn("created_at").NotNull()
+		t.DateTimeColumn("deleted_at")
+
+		t.Index("idx_posts_feed", "user_id", "created_at")
+		t.UniqueIndex("uidx_posts_slug", "slug")
+		t.Index("idx_posts_meta", "metadata").Method(mkit.IndexGIN)
+	}))
+	if err != nil {
+		t.Fatalf("Collect v1: %v", err)
+	}
+
+	// Fluent Col() and explicit IndexBTree are equivalent to default positional B-Tree.
+	v1Equiv, err := mkit.Collect(migratorFunc(func(t *mkit.TableBuilder) {
+		t.TableName("posts")
+		t.Int64Column("id").PrimaryKey()
+		t.Int64Column("user_id").NotNull()
+		t.StringColumn("title").NotNull()
+		t.StringColumn("slug").NotNull()
+		t.JSONColumn("metadata")
+		t.DateTimeColumn("created_at").NotNull()
+		t.DateTimeColumn("deleted_at")
+
+		t.Index("idx_posts_feed").Col("user_id").Col("created_at").Method(mkit.IndexBTree)
+		t.UniqueIndex("uidx_posts_slug").Col("slug")
+		t.Index("idx_posts_meta", "metadata").Method(mkit.IndexGIN)
+	}))
+	if err != nil {
+		t.Fatalf("Collect v1Equiv: %v", err)
+	}
+	if _, err := mkit.Diff(v1, v1Equiv, nil); !errors.Is(err, mkit.ErrNoChanges) {
+		t.Fatalf("Diff(v1, v1Equiv) = %v, want ErrNoChanges", err)
+	}
+
+	// Evolve indexes: add DESC NULLS LAST + INCLUDE + WHERE, NULLS NOT DISTINCT + Expr, OpClass.
+	v2, err := mkit.Collect(migratorFunc(func(t *mkit.TableBuilder) {
+		t.TableName("posts")
+		t.Int64Column("id").PrimaryKey()
+		t.Int64Column("user_id").NotNull()
+		t.StringColumn("title").NotNull()
+		t.StringColumn("slug").NotNull()
+		t.JSONColumn("metadata")
+		t.DateTimeColumn("created_at").NotNull()
+		t.DateTimeColumn("deleted_at")
+
+		t.Index("idx_posts_feed").
+			Col("user_id").
+			Col("created_at").Desc().NullsLast().
+			Include("title").
+			Where("deleted_at IS NULL")
+		t.UniqueIndex("uidx_posts_slug").
+			Expr("lower(slug)").
+			NullsNotDistinct()
+		t.Index("idx_posts_meta", "metadata").
+			Method(mkit.IndexGIN).
+			OpClass("jsonb_path_ops")
+	}))
+	if err != nil {
+		t.Fatalf("Collect v2: %v", err)
+	}
+
+	cl1, err := mkit.Diff(nil, v1, nil)
+	if err != nil {
+		t.Fatalf("Diff v1: %v", err)
+	}
+	cl2, err := mkit.Diff(v1, v2, nil)
+	if err != nil {
+		t.Fatalf("Diff v1->v2: %v", err)
+	}
+
+	var drops, creates []string
+	for _, op := range cl2.Operations {
+		switch op.Type {
+		case mkit.OpDropIndex:
+			drops = append(drops, op.Name)
+		case mkit.OpCreateIndex:
+			creates = append(creates, op.Index.Name)
+		}
+	}
+	wantNames := []string{"idx_posts_feed", "idx_posts_meta", "uidx_posts_slug"}
+	if !slices.Equal(drops, wantNames) || !slices.Equal(creates, wantNames) {
+		t.Fatalf("drops=%v creates=%v, want %v", drops, creates, wantNames)
+	}
+
+	// Renaming columns referenced in Keys and Include should NOT drop+recreate idx_posts_feed.
+	v3, err := mkit.Collect(migratorFunc(func(t *mkit.TableBuilder) {
+		t.TableName("posts")
+		t.Int64Column("id").PrimaryKey()
+		t.Int64Column("user_id").NotNull()
+		t.StringColumn("headline").NotNull()
+		t.StringColumn("slug").NotNull()
+		t.JSONColumn("metadata")
+		t.DateTimeColumn("published_at").NotNull()
+		t.DateTimeColumn("deleted_at")
+
+		t.Index("idx_posts_feed").
+			Col("user_id").
+			Col("published_at").Desc().NullsLast().
+			Include("headline").
+			Where("deleted_at IS NULL")
+		t.UniqueIndex("uidx_posts_slug").
+			Expr("lower(slug)").
+			NullsNotDistinct()
+		t.Index("idx_posts_meta", "metadata").
+			Method(mkit.IndexGIN).
+			OpClass("jsonb_path_ops")
+	}))
+	if err != nil {
+		t.Fatalf("Collect v3: %v", err)
+	}
+
+	cl3, err := mkit.Diff(v2, v3, &stubResolver{
+		columnRenames: map[string]map[string]string{
+			"posts": {
+				"created_at": "published_at",
+				"title":      "headline",
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Diff v2->v3: %v", err)
+	}
+	if len(cl3.Operations) != 2 || cl3.Operations[0].Type != mkit.OpRenameColumn || cl3.Operations[1].Type != mkit.OpRenameColumn {
+		t.Fatalf("expected only 2 OpRenameColumn ops without index churn, got %+v", cl3.Operations)
+	}
+
+	// Full YAML round-trip + Replay across all 3 migrations matches v3.
+	var parsed []*mkit.Changelog
+	for _, cl := range []*mkit.Changelog{cl1, cl2, cl3} {
+		raw, err := mkit.MarshalChangelog(cl)
+		if err != nil {
+			t.Fatalf("MarshalChangelog: %v", err)
+		}
+		p, err := mkit.UnmarshalChangelog(raw)
+		if err != nil {
+			t.Fatalf("UnmarshalChangelog: %v", err)
+		}
+		parsed = append(parsed, p)
+	}
+	replayed, err := mkit.Replay(parsed...)
+	if err != nil {
+		t.Fatalf("Replay: %v", err)
+	}
+	if !replayed.Equal(v3) {
+		t.Fatal("replayed schema != v3")
+	}
+}

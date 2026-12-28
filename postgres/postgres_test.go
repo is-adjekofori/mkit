@@ -897,3 +897,272 @@ func TestGeneratedColumns_CreateAndAlterTransitions(t *testing.T) {
 		}
 	})
 }
+
+func TestRender_AdvancedIndexes(t *testing.T) {
+	pg := postgres.New()
+
+	t.Run("partial, covering, ordered, opclass, method, expression, and NULLS NOT DISTINCT", func(t *testing.T) {
+		schema, err := mkit.Collect(migratorFunc(func(t *mkit.TableBuilder) {
+			t.TableName("posts")
+			t.Int64Column("id").PrimaryKey()
+			t.Int64Column("user_id").NotNull()
+			t.StringColumn("email")
+			t.StringColumn("title").NotNull()
+			t.JSONColumn("metadata")
+			t.CustomColumn("geo", "point")
+			t.DecimalColumn("price", 10, 2).NotNull()
+			t.IntColumn("qty").NotNull()
+			t.DateTimeColumn("created_at").NotNull()
+			t.DateTimeColumn("deleted_at")
+
+			t.Index("idx_posts_feed").
+				Col("user_id").
+				Col("created_at").Desc().NullsLast().
+				Include("title").
+				Where("deleted_at IS NULL")
+
+			t.UniqueIndex("uidx_posts_active_email", "user_id", "email").
+				Include("title").
+				NullsNotDistinct().
+				Where("deleted_at IS NULL")
+
+			t.Index("idx_posts_meta", "metadata").
+				Method(mkit.IndexGIN).
+				OpClass("jsonb_path_ops")
+
+			t.Index("idx_posts_geo", "geo").
+				Method(mkit.IndexGiST).
+				Include("title")
+
+			t.Index("idx_posts_hash_email", "email").
+				Method(mkit.IndexHash)
+
+			t.Index("idx_posts_brin_created", "created_at").
+				Method(mkit.IndexBRIN)
+
+			t.Index("idx_posts_spgist_geo", "geo").
+				Method(mkit.IndexSPGiST).
+				Include("title")
+
+			t.Index("idx_posts_explicit_btree", "title").
+				Method(mkit.IndexBTree).
+				Asc().NullsFirst()
+
+			t.UniqueIndex("uidx_posts_lower_email").
+				Col("user_id").
+				Expr("lower(email)").OpClass("varchar_pattern_ops")
+
+			t.Index("idx_posts_total").
+				Expr("price * qty").Desc()
+		}))
+		if err != nil {
+			t.Fatalf("Collect: %v", err)
+		}
+
+		cl, err := mkit.Diff(nil, schema, nil)
+		if err != nil {
+			t.Fatalf("Diff: %v", err)
+		}
+
+		up, err := pg.RenderUp(cl, nil)
+		if err != nil {
+			t.Fatalf("RenderUp: %v", err)
+		}
+
+		wantStmts := []string{
+			`CREATE INDEX "idx_posts_brin_created" ON "posts" USING brin ("created_at");`,
+			`CREATE INDEX "idx_posts_explicit_btree" ON "posts" USING btree ("title" ASC NULLS FIRST);`,
+			`CREATE INDEX "idx_posts_feed" ON "posts" ("user_id", "created_at" DESC NULLS LAST) INCLUDE ("title") WHERE deleted_at IS NULL;`,
+			`CREATE INDEX "idx_posts_geo" ON "posts" USING gist ("geo") INCLUDE ("title");`,
+			`CREATE INDEX "idx_posts_hash_email" ON "posts" USING hash ("email");`,
+			`CREATE INDEX "idx_posts_meta" ON "posts" USING gin ("metadata" jsonb_path_ops);`,
+			`CREATE INDEX "idx_posts_spgist_geo" ON "posts" USING spgist ("geo") INCLUDE ("title");`,
+			`CREATE INDEX "idx_posts_total" ON "posts" ((price * qty) DESC);`,
+			`CREATE UNIQUE INDEX "uidx_posts_active_email" ON "posts" ("user_id", "email") INCLUDE ("title") NULLS NOT DISTINCT WHERE deleted_at IS NULL;`,
+			`CREATE UNIQUE INDEX "uidx_posts_lower_email" ON "posts" ("user_id", (lower(email)) varchar_pattern_ops);`,
+		}
+
+		// up[0] is CREATE TABLE "posts"; up[1:] are sorted CREATE INDEX statements.
+		gotIdx := up[1:]
+		if !slices.Equal(gotIdx, wantStmts) {
+			t.Fatalf("index DDL mismatch:\ngot:\n%s\n\nwant:\n%s", strings.Join(gotIdx, "\n"), strings.Join(wantStmts, "\n"))
+		}
+
+		// RenderDown of dropping an advanced index must restore the exact CREATE INDEX statement.
+		dropCL := &mkit.Changelog{
+			Version: mkit.ChangelogVersion,
+			Operations: []mkit.Operation{
+				{Type: mkit.OpDropIndex, Table: "posts", Name: "idx_posts_feed"},
+			},
+		}
+		down, err := pg.RenderDown(dropCL, schema)
+		if err != nil {
+			t.Fatalf("RenderDown: %v", err)
+		}
+		wantDown := []string{
+			`CREATE INDEX "idx_posts_feed" ON "posts" ("user_id", "created_at" DESC NULLS LAST) INCLUDE ("title") WHERE deleted_at IS NULL;`,
+		}
+		if !slices.Equal(down, wantDown) {
+			t.Fatalf("down = %v, want %v", down, wantDown)
+		}
+	})
+
+	t.Run("PostgreSQL capability rejections", func(t *testing.T) {
+		base, err := mkit.Collect(migratorFunc(func(t *mkit.TableBuilder) {
+			t.TableName("docs")
+			t.Int64Column("id").PrimaryKey()
+			t.StringColumn("title")
+			t.JSONColumn("meta")
+		}))
+		if err != nil {
+			t.Fatalf("Collect base: %v", err)
+		}
+
+		cases := []struct {
+			name    string
+			ix      *mkit.Index
+			wantMsg string
+		}{
+			{
+				name: "unique GIN index",
+				ix: &mkit.Index{
+					Name:    "uidx_docs_meta",
+					Columns: []string{"meta"},
+					Unique:  true,
+					Method:  mkit.IndexGIN,
+				},
+				wantMsg: "only supports UNIQUE indexes with the btree access method",
+			},
+			{
+				name: "DESC on GIN index",
+				ix: &mkit.Index{
+					Name:   "idx_docs_meta_desc",
+					Keys:   []mkit.IndexKey{{Column: "meta", Order: mkit.SortDesc}},
+					Method: mkit.IndexGIN,
+				},
+				wantMsg: "only supports ASC/DESC and NULLS ordering with the btree access method",
+			},
+			{
+				name: "NULLS LAST on Hash index",
+				ix: &mkit.Index{
+					Name:   "idx_docs_title_nulls",
+					Keys:   []mkit.IndexKey{{Column: "title", Nulls: mkit.NullsLast}},
+					Method: mkit.IndexHash,
+				},
+				wantMsg: "only supports ASC/DESC and NULLS ordering with the btree access method",
+			},
+			{
+				name: "INCLUDE on GIN index",
+				ix: &mkit.Index{
+					Name:    "idx_docs_meta_inc",
+					Columns: []string{"meta"},
+					Method:  mkit.IndexGIN,
+					Include: []string{"title"},
+				},
+				wantMsg: `access method "gin" does not support INCLUDE columns`,
+			},
+			{
+				name: "INCLUDE on Hash index",
+				ix: &mkit.Index{
+					Name:    "idx_docs_hash_inc",
+					Columns: []string{"meta"},
+					Method:  mkit.IndexHash,
+					Include: []string{"title"},
+				},
+				wantMsg: `access method "hash" does not support INCLUDE columns`,
+			},
+			{
+				name: "INCLUDE on BRIN index",
+				ix: &mkit.Index{
+					Name:    "idx_docs_brin_inc",
+					Columns: []string{"meta"},
+					Method:  mkit.IndexBRIN,
+					Include: []string{"title"},
+				},
+				wantMsg: `access method "brin" does not support INCLUDE columns`,
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				cl := &mkit.Changelog{
+					Version: mkit.ChangelogVersion,
+					Operations: []mkit.Operation{{
+						Type:  mkit.OpCreateIndex,
+						Table: "docs",
+						Index: tc.ix,
+					}},
+				}
+				_, err := pg.RenderUp(cl, base)
+				if err == nil {
+					t.Fatalf("expected error containing %q, got nil", tc.wantMsg)
+				}
+				if !errors.Is(err, mkit.ErrInvalidOperation) {
+					t.Errorf("error %v does not wrap ErrInvalidOperation", err)
+				}
+				if !strings.Contains(err.Error(), tc.wantMsg) {
+					t.Errorf("error = %q, want substring %q", err.Error(), tc.wantMsg)
+				}
+			})
+		}
+	})
+
+	t.Run("recreating generated column preserves dependent Keys and Include indexes", func(t *testing.T) {
+		prev, err := mkit.Collect(migratorFunc(func(t *mkit.TableBuilder) {
+			t.TableName("items")
+			t.Int64Column("id").PrimaryKey()
+			t.DecimalColumn("price", 10, 2).NotNull()
+			t.IntColumn("qty").NotNull()
+			t.DecimalColumn("total", 12, 2).NotNull()
+
+			t.Index("idx_items_total_desc").
+				Col("total").Desc().NullsLast().
+				Where("qty > 0")
+			t.Index("idx_items_price_inc_total", "price").
+				Include("total")
+		}))
+		if err != nil {
+			t.Fatalf("Collect prev: %v", err)
+		}
+
+		next, err := mkit.Collect(migratorFunc(func(t *mkit.TableBuilder) {
+			t.TableName("items")
+			t.Int64Column("id").PrimaryKey()
+			t.DecimalColumn("price", 10, 2).NotNull()
+			t.IntColumn("qty").NotNull()
+			t.DecimalColumn("total", 12, 2).GeneratedStored("price * qty").NotNull()
+
+			t.Index("idx_items_total_desc").
+				Col("total").Desc().NullsLast().
+				Where("qty > 0")
+			t.Index("idx_items_price_inc_total", "price").
+				Include("total")
+		}))
+		if err != nil {
+			t.Fatalf("Collect next: %v", err)
+		}
+
+		cl, err := mkit.Diff(prev, next, nil)
+		if err != nil {
+			t.Fatalf("Diff: %v", err)
+		}
+
+		up, err := pg.RenderUp(cl, prev)
+		if err != nil {
+			t.Fatalf("RenderUp: %v", err)
+		}
+
+		wantUp := []string{
+			"-- WARNING: PostgreSQL cannot convert a column to a generated column in place for \"items\".\"total\"; recreating column (existing values will be recomputed)\n" +
+				`DROP INDEX "idx_items_price_inc_total";`,
+			`DROP INDEX "idx_items_total_desc";`,
+			`ALTER TABLE "items" DROP COLUMN "total";`,
+			`ALTER TABLE "items" ADD COLUMN "total" NUMERIC(12, 2) GENERATED ALWAYS AS (price * qty) STORED NOT NULL;`,
+			`CREATE INDEX "idx_items_price_inc_total" ON "items" ("price") INCLUDE ("total");`,
+			`CREATE INDEX "idx_items_total_desc" ON "items" ("total" DESC NULLS LAST) WHERE qty > 0;`,
+		}
+		if !slices.Equal(up, wantUp) {
+			t.Fatalf("up mismatch:\ngot:\n%s\n\nwant:\n%s", strings.Join(up, "\n"), strings.Join(wantUp, "\n"))
+		}
+	})
+}

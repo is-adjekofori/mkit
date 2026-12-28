@@ -73,6 +73,7 @@ func (tb *TableBuilder) build() (*Table, error) {
 	cols := make([]*Column, 0, len(tb.columns))
 	colsByName := make(map[string]*Column, len(tb.columns))
 	var colPK []string
+	var colIndexes []*IndexBuilder
 
 	for _, cb := range tb.columns {
 		col := cb.col
@@ -92,10 +93,9 @@ func (tb *TableBuilder) build() (*Table, error) {
 		}
 
 		if cb.indexed {
-			tb.indexes = append(tb.indexes, &Index{
-				Name:    fmt.Sprintf("idx_%s_%s", tb.name, col.Name),
-				Columns: []string{col.Name},
-				Unique:  false,
+			colIndexes = append(colIndexes, &IndexBuilder{
+				name: fmt.Sprintf("idx_%s_%s", tb.name, col.Name),
+				keys: []IndexKey{{Column: col.Name}},
 			})
 		}
 
@@ -123,7 +123,11 @@ func (tb *TableBuilder) build() (*Table, error) {
 		return nil, err
 	}
 
-	indexes, err := normalizeIndexes(tb.name, tb.indexes, colsByName)
+	allIndexes := make([]*IndexBuilder, 0, len(tb.indexes)+len(colIndexes))
+	allIndexes = append(allIndexes, tb.indexes...)
+	allIndexes = append(allIndexes, colIndexes...)
+
+	indexes, err := normalizeIndexes(tb.name, allIndexes, colsByName)
 	if err != nil {
 		return nil, err
 	}
@@ -304,33 +308,54 @@ func normalizeForeignKeys(tableName string, fks []*ForeignKey, colsByName map[st
 	return out, nil
 }
 
-func normalizeIndexes(tableName string, indexes []*Index, colsByName map[string]*Column) ([]*Index, error) {
+func normalizeIndexes(tableName string, indexes []*IndexBuilder, colsByName map[string]*Column) ([]*Index, error) {
 	if len(indexes) == 0 {
 		return nil, nil
 	}
 	seen := make(map[string]struct{}, len(indexes))
 	out := make([]*Index, 0, len(indexes))
-	for _, idx := range indexes {
-		if err := validateColumnList(tableName, "index", idx.Columns, colsByName); err != nil {
-			return nil, err
+	for _, ib := range indexes {
+		if len(ib.errs) > 0 {
+			if ib.name != "" {
+				return nil, fmt.Errorf("%w: table %q, index %q: %v", ErrInvalidSchema, tableName, ib.name, ib.errs[0])
+			}
+			return nil, fmt.Errorf("%w: table %q: %v", ErrInvalidSchema, tableName, ib.errs[0])
 		}
-		name := idx.Name
-		if name == "" {
+
+		ix := &Index{
+			Name:             ib.name,
+			Keys:             slices.Clone(ib.keys),
+			Unique:           ib.unique,
+			NullsNotDistinct: ib.nullsNotDistinct,
+			Method:           ib.method,
+			Include:          slices.Clone(ib.include),
+			Where:            ib.where,
+		}
+		if err := validateAndNormalizeIndex(ix, colsByName); err != nil {
+			return nil, fmt.Errorf("%w: table %q: %v", ErrInvalidSchema, tableName, err)
+		}
+
+		if ix.Name == "" {
+			keys := effectiveIndexKeys(ix)
+			cols := make([]string, 0, len(keys))
+			for _, k := range keys {
+				if k.Expr != "" {
+					return nil, fmt.Errorf("%w: table %q: expression index requires an explicit name", ErrInvalidSchema, tableName)
+				}
+				cols = append(cols, k.Column)
+			}
 			prefix := "idx"
-			if idx.Unique {
+			if ix.Unique {
 				prefix = "uidx"
 			}
-			name = fmt.Sprintf("%s_%s_%s", prefix, tableName, strings.Join(idx.Columns, "_"))
+			ix.Name = fmt.Sprintf("%s_%s_%s", prefix, tableName, strings.Join(cols, "_"))
 		}
-		if _, dup := seen[name]; dup {
-			return nil, fmt.Errorf("%w: table %q: duplicate index %q", ErrInvalidSchema, tableName, name)
+
+		if _, dup := seen[ix.Name]; dup {
+			return nil, fmt.Errorf("%w: table %q: duplicate index %q", ErrInvalidSchema, tableName, ix.Name)
 		}
-		seen[name] = struct{}{}
-		out = append(out, &Index{
-			Name:    name,
-			Columns: idx.Columns,
-			Unique:  idx.Unique,
-		})
+		seen[ix.Name] = struct{}{}
+		out = append(out, ix)
 	}
 	slices.SortFunc(out, func(a, b *Index) int { return strings.Compare(a.Name, b.Name) })
 	return out, nil

@@ -234,8 +234,7 @@ func applyCreateTable(state *Schema, idx int, op Operation) error {
 		if ix == nil || strings.TrimSpace(ix.Name) == "" {
 			return opErr(idx, op, "index name is required")
 		}
-		ix.Name = strings.TrimSpace(ix.Name)
-		if err := validateColumnNames(ix.Columns, colsByName, "index"); err != nil {
+		if err := validateAndNormalizeIndex(ix, colsByName); err != nil {
 			return opErr(idx, op, "%v", err)
 		}
 		if owner, dup := seenIdx[ix.Name]; dup {
@@ -373,7 +372,7 @@ func applyDropColumn(state *Schema, idx int, op Operation) error {
 		}
 	}
 	for _, ix := range tbl.Indexes {
-		if slices.Contains(ix.Columns, colName) {
+		if indexReferencesColumn(ix, colName) {
 			return opErr(idx, op, "column %q is still referenced by index %q", colName, ix.Name)
 		}
 	}
@@ -422,6 +421,12 @@ func applyRenameColumn(state *Schema, idx int, op Operation) error {
 	}
 	for _, ix := range tbl.Indexes {
 		replaceInSlice(ix.Columns, from, to)
+		for i := range ix.Keys {
+			if ix.Keys[i].Column == from {
+				ix.Keys[i].Column = to
+			}
+		}
+		replaceInSlice(ix.Include, from, to)
 	}
 	for _, fk := range tbl.ForeignKeys {
 		if fk.Column == from {
@@ -649,12 +654,10 @@ func applyCreateIndex(state *Schema, idx int, op Operation) error {
 		return opErr(idx, op, "index is required")
 	}
 	ix := cloneIndex(op.Index)
-	ix.Name = strings.TrimSpace(ix.Name)
-	if ix.Name == "" {
+	if strings.TrimSpace(ix.Name) == "" {
 		return opErr(idx, op, "index name is required")
 	}
-	ix.Columns = trimSlice(ix.Columns)
-	if err := validateColumnNames(ix.Columns, columnMap(tbl), "index"); err != nil {
+	if err := validateAndNormalizeIndex(ix, columnMap(tbl)); err != nil {
 		return opErr(idx, op, "%v", err)
 	}
 	if owner, exists := collectIndexOwners(state)[ix.Name]; exists {
@@ -782,6 +785,137 @@ func isValidColumnType(t ColumnType) bool {
 	default:
 		return false
 	}
+}
+
+func validateAndNormalizeIndex(ix *Index, colsByName map[string]*Column) error {
+	if ix == nil {
+		return fmt.Errorf("index is nil")
+	}
+	ix.Name = strings.TrimSpace(ix.Name)
+	ix.Method = IndexMethod(strings.ToLower(strings.TrimSpace(string(ix.Method))))
+	ix.Where = strings.TrimSpace(ix.Where)
+
+	label := "index"
+	if ix.Name != "" {
+		label = fmt.Sprintf("index %q", ix.Name)
+	}
+
+	if len(ix.Columns) > 0 && len(ix.Keys) > 0 {
+		return fmt.Errorf("%s cannot specify both columns and keys", label)
+	}
+	if len(ix.Columns) == 0 && len(ix.Keys) == 0 {
+		return fmt.Errorf("%s requires at least one column or expression", label)
+	}
+	if !ix.Method.isValid() {
+		return fmt.Errorf("%s has unsupported access method %q", label, ix.Method)
+	}
+	if ix.NullsNotDistinct && !ix.Unique {
+		return fmt.Errorf("%s: nulls_not_distinct is only valid on unique indexes", label)
+	}
+
+	keyCols := make(map[string]struct{})
+	if len(ix.Columns) > 0 {
+		cols := trimSlice(ix.Columns)
+		if err := validateColumnNames(cols, colsByName, label); err != nil {
+			return err
+		}
+		for _, c := range cols {
+			keyCols[c] = struct{}{}
+		}
+		ix.Columns = cols
+		ix.Keys = nil
+	} else {
+		normKeys := make([]IndexKey, len(ix.Keys))
+		seenExprs := make(map[string]struct{})
+		plainColumnsOnly := true
+		for i, k := range ix.Keys {
+			k.Column = strings.TrimSpace(k.Column)
+			k.Expr = strings.TrimSpace(k.Expr)
+			k.Order = SortOrder(strings.ToLower(strings.TrimSpace(string(k.Order))))
+			k.Nulls = NullsOrder(strings.ToLower(strings.TrimSpace(string(k.Nulls))))
+			k.OpClass = strings.TrimSpace(k.OpClass)
+
+			if k.Column != "" && k.Expr != "" {
+				return fmt.Errorf("%s: key #%d cannot specify both column and expr", label, i)
+			}
+			if k.Column == "" && k.Expr == "" {
+				return fmt.Errorf("%s: key #%d must specify either column or expr", label, i)
+			}
+			if !k.Order.isValid() {
+				return fmt.Errorf("%s: key #%d has invalid sort order %q", label, i, k.Order)
+			}
+			if !k.Nulls.isValid() {
+				return fmt.Errorf("%s: key #%d has invalid nulls order %q", label, i, k.Nulls)
+			}
+			if k.Column != "" {
+				if _, ok := colsByName[k.Column]; !ok {
+					return fmt.Errorf("%s references unknown column %q", label, k.Column)
+				}
+				if _, dup := keyCols[k.Column]; dup {
+					return fmt.Errorf("%s lists duplicate column %q", label, k.Column)
+				}
+				keyCols[k.Column] = struct{}{}
+			} else {
+				if _, dup := seenExprs[k.Expr]; dup {
+					return fmt.Errorf("%s lists duplicate expression %q", label, k.Expr)
+				}
+				seenExprs[k.Expr] = struct{}{}
+				plainColumnsOnly = false
+			}
+			if k.Order != "" || k.Nulls != "" || k.OpClass != "" {
+				plainColumnsOnly = false
+			}
+			normKeys[i] = k
+		}
+		if plainColumnsOnly {
+			cols := make([]string, len(normKeys))
+			for i, k := range normKeys {
+				cols[i] = k.Column
+			}
+			ix.Columns = cols
+			ix.Keys = nil
+		} else {
+			ix.Columns = nil
+			ix.Keys = normKeys
+		}
+	}
+
+	if len(ix.Include) > 0 {
+		inc := trimSlice(ix.Include)
+		seenInc := make(map[string]struct{}, len(inc))
+		for _, c := range inc {
+			if c == "" {
+				return fmt.Errorf("%s: include contains an empty column name", label)
+			}
+			if _, ok := colsByName[c]; !ok {
+				return fmt.Errorf("%s: include references unknown column %q", label, c)
+			}
+			if _, dup := seenInc[c]; dup {
+				return fmt.Errorf("%s: include lists duplicate column %q", label, c)
+			}
+			if _, isKey := keyCols[c]; isKey {
+				return fmt.Errorf("%s: include column %q is already an index key column", label, c)
+			}
+			seenInc[c] = struct{}{}
+		}
+		ix.Include = inc
+	} else {
+		ix.Include = nil
+	}
+
+	return nil
+}
+
+func indexReferencesColumn(ix *Index, colName string) bool {
+	if slices.Contains(ix.Columns, colName) || slices.Contains(ix.Include, colName) {
+		return true
+	}
+	for _, k := range ix.Keys {
+		if k.Column == colName {
+			return true
+		}
+	}
+	return false
 }
 
 func validateColumnNames(cols []string, colsByName map[string]*Column, kind string) error {
@@ -957,6 +1091,8 @@ func cloneIndex(ix *Index) *Index {
 	}
 	cp := *ix
 	cp.Columns = slices.Clone(ix.Columns)
+	cp.Keys = slices.Clone(ix.Keys)
+	cp.Include = slices.Clone(ix.Include)
 	return &cp
 }
 

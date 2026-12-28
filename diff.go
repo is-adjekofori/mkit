@@ -626,6 +626,43 @@ func diffForeignKeys(prev, next []*ForeignKey) (dropNames []string, add []*Forei
 	return dropNames, add
 }
 
+func effectiveIndexMethod(m IndexMethod) IndexMethod {
+	if m == "" {
+		return IndexBTree
+	}
+	return m
+}
+
+func effectiveIndexKeys(ix *Index) []IndexKey {
+	if ix == nil {
+		return nil
+	}
+	if len(ix.Keys) > 0 {
+		return ix.Keys
+	}
+	keys := make([]IndexKey, len(ix.Columns))
+	for i, c := range ix.Columns {
+		keys[i] = IndexKey{Column: c}
+	}
+	return keys
+}
+
+func indexesEqual(a, b *Index) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	return a.Name == b.Name &&
+		a.Unique == b.Unique &&
+		a.NullsNotDistinct == b.NullsNotDistinct &&
+		effectiveIndexMethod(a.Method) == effectiveIndexMethod(b.Method) &&
+		slices.Equal(effectiveIndexKeys(a), effectiveIndexKeys(b)) &&
+		slices.Equal(a.Include, b.Include) &&
+		a.Where == b.Where
+}
+
 func diffIndexes(prev, next []*Index) (dropNames []string, add []*Index) {
 	prevMap := make(map[string]*Index, len(prev))
 	for _, ix := range prev {
@@ -637,13 +674,13 @@ func diffIndexes(prev, next []*Index) (dropNames []string, add []*Index) {
 	}
 	for _, ix := range prev {
 		nix, ok := nextMap[ix.Name]
-		if !ok || ix.Unique != nix.Unique || !slices.Equal(ix.Columns, nix.Columns) {
+		if !ok || !indexesEqual(ix, nix) {
 			dropNames = append(dropNames, ix.Name)
 		}
 	}
 	for _, ix := range next {
 		pix, ok := prevMap[ix.Name]
-		if !ok || pix.Unique != ix.Unique || !slices.Equal(pix.Columns, ix.Columns) {
+		if !ok || !indexesEqual(pix, ix) {
 			add = append(add, ix)
 		}
 	}

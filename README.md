@@ -267,9 +267,9 @@ t.Int64Column("author_id").
 
 Available referential actions: `mkit.NoAction`, `mkit.Restrict`, `mkit.Cascade`, `mkit.SetNull`, `mkit.SetDefault`.
 
-### Table-Level Constraints & Indexes
+### Table-Level Constraints & Indexes (`*IndexBuilder`)
 
-Passing an empty name (`""`) generates a deterministic default name:
+Passing an empty name (`""`) generates a deterministic default name (for column-only indexes; expression indexes require an explicit name):
 
 ```go
 func (Membership) Migrate(t *mkit.TableBuilder) {
@@ -278,21 +278,50 @@ func (Membership) Migrate(t *mkit.TableBuilder) {
 	t.Int64Column("user_id").NotNull().References("users", "id").OnDelete(mkit.Cascade)
 	t.IntColumn("seat_number").NotNull()
 	t.StringColumn("invite_code").MaxLen(64)
+	t.JSONColumn("metadata")
+	t.DateTimeColumn("created_at").NotNull()
+	t.DateTimeColumn("deleted_at")
 
 	t.PrimaryKey("org_id", "user_id")                                 // composite PK (marks columns NOT NULL)
 	t.Unique("", "org_id", "seat_number")                             // default: uq_memberships_org_id_seat_number
 	t.Check("", "seat_number > 0")                                    // default: chk_memberships_1
 	t.Index("", "user_id")                                            // default: idx_memberships_user_id
-	t.UniqueIndex("uidx_memberships_invite", "org_id", "invite_code") // default if empty: uidx_<table>_<cols>
+	t.UniqueIndex("uidx_memberships_invite", "org_id", "invite_code").
+		NullsNotDistinct().
+		Where("deleted_at IS NULL")
+
+	// Multi-column sort order, covering columns (INCLUDE), and partial predicate:
+	t.Index("idx_memberships_feed").
+		Col("org_id").
+		Col("created_at").Desc().NullsLast().
+		Include("seat_number").
+		Where("deleted_at IS NULL")
+
+	// Access method (GIN/GiST/SPGiST/Hash/BRIN/BTree) and operator class:
+	t.Index("idx_memberships_meta", "metadata").
+		Method(mkit.IndexGIN).
+		OpClass("jsonb_path_ops")
+
+	// Expression index (explicit name required):
+	t.UniqueIndex("uidx_memberships_lower_invite").
+		Expr("lower(invite_code)")
 }
 ```
+
+Available `*IndexBuilder` methods:
+- `.Col(name)` / `.Expr(sqlExpr)` — Append column or raw SQL expression keys.
+- `.Asc()` / `.Desc()` / `.NullsFirst()` / `.NullsLast()` / `.OpClass(name)` — Apply sort order, NULL ordering, or operator class to the most recently added key.
+- `.Method(mkit.IndexMethod)` — Set access method (`IndexBTree`, `IndexGIN`, `IndexGiST`, `IndexSPGiST`, `IndexHash`, `IndexBRIN`).
+- `.Include(cols...)` — Append non-key covering columns (`INCLUDE (...)`).
+- `.Where(predicate)` — Set a partial (filtered) index predicate (`WHERE ...`).
+- `.NullsNotDistinct()` — Treat `NULL` values as equal in a unique index (`NULLS NOT DISTINCT`).
 
 **Schema validation (`mkit.Collect`) guarantees:**
 
 - Every foreign key references a registered table and existing column.
 - Tables are topologically sorted (parents before children); self-referencing FKs are allowed, while multi-table FK cycles return `ErrInvalidSchema`.
 - Column-level `.PrimaryKey()` and table-level `t.PrimaryKey(...)` cannot be mixed on the same table.
-- Index names are unique across the entire schema.
+- Index names are unique across the entire schema, expression indexes have explicit names, `NullsNotDistinct()` is only used on unique indexes, and `Include` columns exist and do not duplicate plain key columns.
 
 ---
 
