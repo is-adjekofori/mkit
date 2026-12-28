@@ -279,6 +279,75 @@ func TestApply_HandEditedValidationErrors(t *testing.T) {
 			},
 			wantMsg: "circular foreign key dependency",
 		},
+		{
+			name: "add column with unsupported generated kind",
+			base: base,
+			cl: &mkit.Changelog{
+				Version: 1,
+				Operations: []mkit.Operation{{
+					Type:  mkit.OpAddColumn,
+					Table: "users",
+					Column: &mkit.Column{
+						Name:      "bad_gen",
+						Type:      mkit.TypeString,
+						Generated: &mkit.GeneratedColumn{Kind: "bogus", Expr: "a"},
+					},
+				}},
+			},
+			wantMsg: `unsupported generated kind "bogus"`,
+		},
+		{
+			name: "add column with identity generated expr",
+			base: base,
+			cl: &mkit.Changelog{
+				Version: 1,
+				Operations: []mkit.Operation{{
+					Type:  mkit.OpAddColumn,
+					Table: "users",
+					Column: &mkit.Column{
+						Name:      "bad_ident",
+						Type:      mkit.TypeInt64,
+						Generated: &mkit.GeneratedColumn{Kind: mkit.GeneratedIdentityAlways, Expr: "1 + 1"},
+					},
+				}},
+			},
+			wantMsg: "must not specify an expression",
+		},
+		{
+			name: "add column with generated stored missing expr",
+			base: base,
+			cl: &mkit.Changelog{
+				Version: 1,
+				Operations: []mkit.Operation{{
+					Type:  mkit.OpAddColumn,
+					Table: "users",
+					Column: &mkit.Column{
+						Name:      "bad_stored",
+						Type:      mkit.TypeString,
+						Generated: &mkit.GeneratedColumn{Kind: mkit.GeneratedStored},
+					},
+				}},
+			},
+			wantMsg: "requires a non-empty expression",
+		},
+		{
+			name: "alter column combining generated and default",
+			base: base,
+			cl: &mkit.Changelog{
+				Version: 1,
+				Operations: []mkit.Operation{{
+					Type:  mkit.OpAlterColumn,
+					Table: "users",
+					Column: &mkit.Column{
+						Name:      "email",
+						Type:      mkit.TypeString,
+						Default:   "'x'",
+						Generated: &mkit.GeneratedColumn{Kind: mkit.GeneratedStored, Expr: "'y'"},
+					},
+				}},
+			},
+			wantMsg: "cannot combine Generated with Default",
+		},
 	}
 
 	for _, tc := range tests {

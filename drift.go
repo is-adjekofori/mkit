@@ -503,8 +503,10 @@ func diffColumnAttrs(prev, next *Column) []string {
 	if !slices.Equal(prev.EnumValues, next.EnumValues) {
 		diffs = append(diffs, fmt.Sprintf("enum_values: %v -> %v", prev.EnumValues, next.EnumValues))
 	}
-	if prev.AutoIncrement != next.AutoIncrement {
-		diffs = append(diffs, fmt.Sprintf("auto_increment: %t -> %t", prev.AutoIncrement, next.AutoIncrement))
+	prevGen := effectiveGenerated(prev)
+	nextGen := effectiveGenerated(next)
+	if !generatedEqual(prevGen, nextGen) {
+		diffs = append(diffs, fmt.Sprintf("generated: %s -> %s", formatGenerated(prevGen), formatGenerated(nextGen)))
 	}
 	if prev.NotNull != next.NotNull {
 		diffs = append(diffs, fmt.Sprintf("not_null: %t -> %t", prev.NotNull, next.NotNull))
@@ -519,6 +521,16 @@ func diffColumnAttrs(prev, next *Column) []string {
 		diffs = append(diffs, fmt.Sprintf("check: %q -> %q", prev.Check, next.Check))
 	}
 	return diffs
+}
+
+func formatGenerated(g *GeneratedColumn) string {
+	if g == nil {
+		return "none"
+	}
+	if g.Expr != "" {
+		return fmt.Sprintf("%s(%q)", g.Kind, g.Expr)
+	}
+	return string(g.Kind)
 }
 
 func formatColumnType(col *Column) string {

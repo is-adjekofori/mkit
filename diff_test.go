@@ -684,3 +684,82 @@ func TestDiff_MultiStepReplayCycle(t *testing.T) {
 		t.Fatalf("expected wrapped ErrInvalidOperation mentioning changelog name, got %v", err)
 	}
 }
+
+func TestDiff_GeneratedColumnsAndAutoIncrementCompatibility(t *testing.T) {
+	// v1 uses legacy AutoIncrement() and a stored generated column.
+	v1, err := mkit.Collect(migratorFunc(func(t *mkit.TableBuilder) {
+		t.TableName("order_items")
+		t.Int64Column("id").PrimaryKey().AutoIncrement()
+		t.IntColumn("qty").NotNull()
+		t.DecimalColumn("price", 10, 2).NotNull()
+		t.DecimalColumn("total", 12, 2).GeneratedStored("price * qty").NotNull()
+	}))
+	if err != nil {
+		t.Fatalf("Collect v1: %v", err)
+	}
+
+	// Refactoring AutoIncrement() -> GeneratedIdentity(false) is semantically identical (ErrNoChanges).
+	v1IdentDefault, err := mkit.Collect(migratorFunc(func(t *mkit.TableBuilder) {
+		t.TableName("order_items")
+		t.Int64Column("id").PrimaryKey().GeneratedIdentity(false)
+		t.IntColumn("qty").NotNull()
+		t.DecimalColumn("price", 10, 2).NotNull()
+		t.DecimalColumn("total", 12, 2).GeneratedStored("price * qty").NotNull()
+	}))
+	if err != nil {
+		t.Fatalf("Collect v1IdentDefault: %v", err)
+	}
+	if _, err := mkit.Diff(v1, v1IdentDefault, nil); !errors.Is(err, mkit.ErrNoChanges) {
+		t.Fatalf("Diff(AutoIncrement, GeneratedIdentity(false)) = %v, want ErrNoChanges", err)
+	}
+
+	// Upgrading AutoIncrement -> GeneratedIdentity(true) and updating generated expression produces OpAlterColumn.
+	v2, err := mkit.Collect(migratorFunc(func(t *mkit.TableBuilder) {
+		t.TableName("order_items")
+		t.Int64Column("id").PrimaryKey().GeneratedIdentity(true)
+		t.IntColumn("qty").NotNull()
+		t.DecimalColumn("price", 10, 2).NotNull()
+		t.DecimalColumn("total", 12, 2).GeneratedVirtual("price * qty * 1.1").NotNull()
+	}))
+	if err != nil {
+		t.Fatalf("Collect v2: %v", err)
+	}
+
+	cl1, err := mkit.Diff(nil, v1, nil)
+	if err != nil {
+		t.Fatalf("Diff v1: %v", err)
+	}
+	cl2, err := mkit.Diff(v1, v2, nil)
+	if err != nil {
+		t.Fatalf("Diff v1->v2: %v", err)
+	}
+	if len(cl2.Operations) != 2 {
+		t.Fatalf("expected 2 alter_column ops (id and total), got %d: %+v", len(cl2.Operations), cl2.Operations)
+	}
+
+	// Round-trip both changelogs through YAML and Replay to verify full fidelity.
+	raw1, err := mkit.MarshalChangelog(cl1)
+	if err != nil {
+		t.Fatalf("MarshalChangelog cl1: %v", err)
+	}
+	raw2, err := mkit.MarshalChangelog(cl2)
+	if err != nil {
+		t.Fatalf("MarshalChangelog cl2: %v", err)
+	}
+	parsed1, err := mkit.UnmarshalChangelog(raw1)
+	if err != nil {
+		t.Fatalf("UnmarshalChangelog cl1: %v", err)
+	}
+	parsed2, err := mkit.UnmarshalChangelog(raw2)
+	if err != nil {
+		t.Fatalf("UnmarshalChangelog cl2: %v", err)
+	}
+
+	replayed, err := mkit.Replay(parsed1, parsed2)
+	if err != nil {
+		t.Fatalf("Replay: %v", err)
+	}
+	if !replayed.Equal(v2) {
+		t.Fatalf("replayed schema != v2")
+	}
+}

@@ -163,6 +163,13 @@ func validateColumn(tableName string, cb *ColumnBuilder) error {
 		return fmt.Errorf("%w: table %q, column %q: Check expression must not be empty", ErrInvalidSchema, tableName, col.Name)
 	}
 
+	if cb.generatedCount > 1 {
+		return fmt.Errorf("%w: table %q, column %q: duplicate generated column declaration", ErrInvalidSchema, tableName, col.Name)
+	}
+	if err := validateGeneratedColumn(col); err != nil {
+		return fmt.Errorf("%w: table %q, %v", ErrInvalidSchema, tableName, err)
+	}
+
 	switch col.Type {
 	case TypeDecimal:
 		if col.Precision <= 0 || col.Scale < 0 || col.Scale > col.Precision {

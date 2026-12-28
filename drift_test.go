@@ -242,3 +242,59 @@ func TestCheckDrift_MapFS(t *testing.T) {
 		t.Fatalf("CheckDriftSchema drifted = (%v, %v), want extra column drift", sReport, err)
 	}
 }
+
+func TestCheckDrift_GeneratedColumns(t *testing.T) {
+	dir := t.TempDir()
+
+	v1 := migratorFunc(func(t *mkit.TableBuilder) {
+		t.TableName("products")
+		t.Int64Column("id").PrimaryKey().AutoIncrement()
+		t.DecimalColumn("price", 10, 2).NotNull()
+		t.IntColumn("qty").NotNull()
+		t.DecimalColumn("total", 12, 2).GeneratedStored("price * qty").NotNull()
+	})
+	if _, err := mkit.Generate(dir, "init", []mkit.Migrator{v1}, nil, mkit.GenerateOptions{}); err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+
+	// Refactoring AutoIncrement -> GeneratedIdentity(false) must report zero drift.
+	v1Refactored := migratorFunc(func(t *mkit.TableBuilder) {
+		t.TableName("products")
+		t.Int64Column("id").PrimaryKey().GeneratedIdentity(false)
+		t.DecimalColumn("price", 10, 2).NotNull()
+		t.IntColumn("qty").NotNull()
+		t.DecimalColumn("total", 12, 2).GeneratedStored("price * qty").NotNull()
+	})
+	report, err := mkit.CheckDriftDir(dir, v1Refactored)
+	if err != nil {
+		t.Fatalf("CheckDriftDir refactored: %v", err)
+	}
+	if report.HasDrift() {
+		t.Fatalf("expected no drift when refactoring AutoIncrement to GeneratedIdentity(false), got:\n%s", report.String())
+	}
+
+	// Changing identity mode and generated expression reports concise attribute-level drift.
+	v2 := migratorFunc(func(t *mkit.TableBuilder) {
+		t.TableName("products")
+		t.Int64Column("id").PrimaryKey().GeneratedIdentity(true)
+		t.DecimalColumn("price", 10, 2).NotNull()
+		t.IntColumn("qty").NotNull()
+		t.DecimalColumn("total", 12, 2).GeneratedStored("price * qty * 1.1").NotNull()
+	})
+	report, err = mkit.CheckDriftDir(dir, v2)
+	if err != nil {
+		t.Fatalf("CheckDriftDir v2: %v", err)
+	}
+	if !report.HasDrift() {
+		t.Fatal("expected drift for generated column changes")
+	}
+	out := report.String()
+	for _, want := range []string{
+		`column "id" differs (generated: identity_default -> identity_always)`,
+		`column "total" differs (generated: stored("price * qty") -> stored("price * qty * 1.1"))`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("drift report missing %q\nfull report:\n%s", want, out)
+		}
+	}
+}

@@ -506,3 +506,116 @@ func TestNilReceivers(t *testing.T) {
 		t.Fatal("expected nil from nil Table.Column")
 	}
 }
+
+func TestCollect_GeneratedColumns(t *testing.T) {
+	model := migratorFunc(func(t *mkit.TableBuilder) {
+		t.TableName("order_items")
+		t.Int64Column("id").PrimaryKey().GeneratedIdentity(true)
+		t.IntColumn("seq").GeneratedIdentity(false)
+		t.DecimalColumn("unit_price", 10, 2).NotNull()
+		t.IntColumn("quantity").NotNull()
+		t.DecimalColumn("line_total", 12, 2).GeneratedStored(" unit_price * quantity ").NotNull().Index()
+		t.StringColumn("tier").GeneratedVirtual("CASE WHEN quantity >= 10 THEN 'bulk' ELSE 'standard' END")
+	})
+
+	schema, err := mkit.Collect(model)
+	if err != nil {
+		t.Fatalf("Collect: %v", err)
+	}
+	tbl := schema.Table("order_items")
+
+	idCol := tbl.Column("id")
+	if idCol.Generated == nil || idCol.Generated.Kind != mkit.GeneratedIdentityAlways || idCol.Generated.Expr != "" {
+		t.Fatalf("id.Generated = %+v, want identity_always", idCol.Generated)
+	}
+	seqCol := tbl.Column("seq")
+	if seqCol.Generated == nil || seqCol.Generated.Kind != mkit.GeneratedIdentityDefault || seqCol.Generated.Expr != "" {
+		t.Fatalf("seq.Generated = %+v, want identity_default", seqCol.Generated)
+	}
+	totalCol := tbl.Column("line_total")
+	if totalCol.Generated == nil || totalCol.Generated.Kind != mkit.GeneratedStored || totalCol.Generated.Expr != "unit_price * quantity" {
+		t.Fatalf("line_total.Generated = %+v, want stored(unit_price * quantity)", totalCol.Generated)
+	}
+	tierCol := tbl.Column("tier")
+	if tierCol.Generated == nil || tierCol.Generated.Kind != mkit.GeneratedVirtual || tierCol.Generated.Expr != "CASE WHEN quantity >= 10 THEN 'bulk' ELSE 'standard' END" {
+		t.Fatalf("tier.Generated = %+v, want virtual(CASE ...)", tierCol.Generated)
+	}
+
+	invalid := []struct {
+		name    string
+		fn      func(t *mkit.TableBuilder)
+		wantMsg string
+	}{
+		{
+			name: "empty GeneratedStored expression",
+			fn: func(t *mkit.TableBuilder) {
+				t.TableName("bad")
+				t.StringColumn("c").GeneratedStored("   ")
+			},
+			wantMsg: "requires a non-empty expression",
+		},
+		{
+			name: "empty GeneratedVirtual expression",
+			fn: func(t *mkit.TableBuilder) {
+				t.TableName("bad")
+				t.StringColumn("c").GeneratedVirtual("")
+			},
+			wantMsg: "requires a non-empty expression",
+		},
+		{
+			name: "GeneratedIdentity on string column",
+			fn: func(t *mkit.TableBuilder) {
+				t.TableName("bad")
+				t.StringColumn("id").GeneratedIdentity(true)
+			},
+			wantMsg: "GeneratedIdentity is only valid on int or int64 columns",
+		},
+		{
+			name: "duplicate generated declaration",
+			fn: func(t *mkit.TableBuilder) {
+				t.TableName("bad")
+				t.Int64Column("c").GeneratedStored("1 + 1").GeneratedVirtual("2 + 2")
+			},
+			wantMsg: "duplicate generated column declaration",
+		},
+		{
+			name: "AutoIncrement combined with GeneratedIdentity",
+			fn: func(t *mkit.TableBuilder) {
+				t.TableName("bad")
+				t.Int64Column("id").AutoIncrement().GeneratedIdentity(true)
+			},
+			wantMsg: "cannot combine AutoIncrement with Generated",
+		},
+		{
+			name: "Default combined with GeneratedStored",
+			fn: func(t *mkit.TableBuilder) {
+				t.TableName("bad")
+				t.IntColumn("c").Default("0").GeneratedStored("a + b")
+			},
+			wantMsg: "cannot combine Generated with Default",
+		},
+		{
+			name: "Default combined with GeneratedIdentity",
+			fn: func(t *mkit.TableBuilder) {
+				t.TableName("bad")
+				t.Int64Column("id").Default("1").GeneratedIdentity(true)
+			},
+			wantMsg: "cannot combine Generated with Default",
+		},
+	}
+
+	for _, tc := range invalid {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := mkit.Collect(migratorFunc(tc.fn))
+			if err == nil {
+				t.Fatalf("expected error containing %q, got nil", tc.wantMsg)
+			}
+			if !errors.Is(err, mkit.ErrInvalidSchema) {
+				t.Errorf("error %v does not wrap ErrInvalidSchema", err)
+			}
+			if !strings.Contains(err.Error(), tc.wantMsg) {
+				t.Errorf("error = %q, want substring %q", err.Error(), tc.wantMsg)
+			}
+		})
+	}
+}

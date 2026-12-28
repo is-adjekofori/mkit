@@ -470,6 +470,7 @@ func applyAlterColumn(state *Schema, idx int, op Operation) error {
 	existing.Unique = nextCol.Unique
 	existing.Default = nextCol.Default
 	existing.Check = nextCol.Check
+	existing.Generated = cloneGenerated(nextCol.Generated)
 	return nil
 }
 
@@ -715,6 +716,9 @@ func validateColumnStruct(col *Column) error {
 	if col.AutoIncrement && col.Type != TypeInt && col.Type != TypeInt64 {
 		return fmt.Errorf("column %q: auto_increment is only valid on int or int64 columns", col.Name)
 	}
+	if err := validateGeneratedColumn(col); err != nil {
+		return err
+	}
 	switch col.Type {
 	case TypeDecimal:
 		if col.Precision <= 0 || col.Scale < 0 || col.Scale > col.Precision {
@@ -736,6 +740,36 @@ func validateColumnStruct(col *Column) error {
 		if col.RawType == "" {
 			return fmt.Errorf("column %q: custom column requires non-empty raw_type", col.Name)
 		}
+	}
+	return nil
+}
+
+func validateGeneratedColumn(col *Column) error {
+	if col.Generated == nil {
+		return nil
+	}
+	g := col.Generated
+	g.Expr = strings.TrimSpace(g.Expr)
+	if col.AutoIncrement {
+		return fmt.Errorf("column %q: cannot combine AutoIncrement with Generated", col.Name)
+	}
+	if col.Default != "" {
+		return fmt.Errorf("column %q: cannot combine Generated with Default", col.Name)
+	}
+	switch g.Kind {
+	case GeneratedStored, GeneratedVirtual:
+		if g.Expr == "" {
+			return fmt.Errorf("column %q: generated %s column requires a non-empty expression", col.Name, g.Kind)
+		}
+	case GeneratedIdentityAlways, GeneratedIdentityDefault:
+		if col.Type != TypeInt && col.Type != TypeInt64 {
+			return fmt.Errorf("column %q: GeneratedIdentity is only valid on int or int64 columns", col.Name)
+		}
+		if g.Expr != "" {
+			return fmt.Errorf("column %q: identity generated column must not specify an expression", col.Name)
+		}
+	default:
+		return fmt.Errorf("column %q: unsupported generated kind %q", col.Name, g.Kind)
 	}
 	return nil
 }
@@ -897,6 +931,15 @@ func cloneColumn(c *Column) *Column {
 	}
 	cp := *c
 	cp.EnumValues = slices.Clone(c.EnumValues)
+	cp.Generated = cloneGenerated(c.Generated)
+	return &cp
+}
+
+func cloneGenerated(g *GeneratedColumn) *GeneratedColumn {
+	if g == nil {
+		return nil
+	}
+	cp := *g
 	return &cp
 }
 
