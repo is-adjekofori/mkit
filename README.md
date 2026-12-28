@@ -632,3 +632,11 @@ All exported errors can be checked with `errors.Is`:
 | `ErrNotSynced`           | Always wrapped by `*SyncError` returned from `Runner.CheckSync` / `Runner.CheckDBSync`.                                                                                           |
 | `ErrPendingMigrations`   | Wrapped by `*SyncError` when unapplied YAML changelogs exist.                                                                                                                     |
 | `ErrSchemaDrift`         | Returned by `DriftReport.Err()` and wrapped by `*SyncError` when Go models differ from replayed YAML changelogs.                                                                  |
+
+---
+
+## AI Agent Skill
+
+This repository ships a ready-to-use Agent Skill for `mkit` at [`/.agents/skills/mkit/`](../.agents/skills/mkit/SKILL.md) (with concise workflows, guardrails, and API/CLI references).
+
+Copy the `mkit/` folder into your project's `.agents/skills/mkit/` (or your global `~/.gemini/config/skills/mkit/`) so your AI coding agent knows `mkit`'s declarative `Migrator` API, fluent `*IndexBuilder`, generated columns, CLI commands, and migration safety rules out of the box.

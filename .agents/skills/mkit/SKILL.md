@@ -1,0 +1,149 @@
+---
+name: mkit
+description: >-
+  Use when declaring or evolving SQL schemas with github.com/is-adjekofori/gokit/mkit,
+  implementing mkit.Migrator models, generating/previewing/applying/rolling back
+  YAML migration changelogs with the mkit CLI, checking schema drift, or wiring
+  mkit.Runner with mkit/postgres in a Go application.
+---
+
+# `mkit` — Declarative Go Schema & Migration Workflow
+
+`mkit` is a declarative, vendor-agnostic migration toolkit (`github.com/is-adjekofori/gokit/mkit`) with a PostgreSQL provider (`mkit/postgres`) and CLI (`cmd/mkit`).
+
+## Core Rules
+
+1. **Declare current state only in Go.** Domain models implement `mkit.Migrator` (`Migrate(t *mkit.TableBuilder)`). Never write imperative drop/rename steps in Go code.
+2. **Changelogs are upward-only YAML.** `mkit` stores numbered `.yml` changelogs (no `.sql` files on disk) and renders upward SQL and inferred rollback SQL on the fly.
+3. **Never edit an already-applied YAML changelog.** Applied files are verified by SHA-256 checksum (`ErrChecksumMismatch`). To fix or evolve a schema after applying, update the Go `Migrator` model and run `mkit generate <name>`.
+4. **Keep models and unapplied changelogs aligned.** If you hand-edit an *unapplied* YAML changelog in a way that changes the resulting schema, make the matching edit in the Go `Migrator` model or `mkit check` will report drift.
+5. **Columns are nullable by default.** Always call `.NotNull()` or `.PrimaryKey()` when a column must be `NOT NULL`.
+
+## Declaring Models (`mkit.Migrator`)
+
+Models discovered by the CLI must be **exported structs** in an importable **non-`main`** package (value or pointer receiver):
+
+```go
+package models
+
+import "github.com/is-adjekofori/gokit/mkit"
+
+type Post struct{}
+
+func (Post) Migrate(t *mkit.TableBuilder) {
+	t.TableName("posts")
+	t.Int64Column("id").PrimaryKey().GeneratedIdentity(true)
+	t.Int64Column("user_id").NotNull().References("users", "id").OnDelete(mkit.Cascade)
+	t.StringColumn("slug").MaxLen(160).NotNull()
+	t.StringColumn("title").MaxLen(200).NotNull()
+	t.EnumColumn("status", "draft", "published").NotNull().Default("'draft'")
+	t.JSONColumn("metadata")
+	t.DecimalColumn("unit_price", 10, 2).NotNull()
+	t.IntColumn("quantity").NotNull()
+	t.DecimalColumn("line_total", 12, 2).GeneratedStored("unit_price * quantity").NotNull()
+	t.DateTimeColumn("created_at").NotNull().Default("now()")
+	t.DateTimeColumn("deleted_at")
+
+	// Partial unique index with NULLS NOT DISTINCT (PG 15+)
+	t.UniqueIndex("uidx_posts_active_slug", "user_id", "slug").
+		NullsNotDistinct().
+		Where("deleted_at IS NULL")
+
+	// Multi-column sort order, covering INCLUDE column, and partial predicate
+	t.Index("idx_posts_feed").
+		Col("user_id").
+		Col("created_at").Desc().NullsLast().
+		Include("title").
+		Where("deleted_at IS NULL")
+
+	// Access method + operator class
+	t.Index("idx_posts_meta", "metadata").
+		Method(mkit.IndexGIN).
+		OpClass("jsonb_path_ops")
+
+	// Expression index (explicit name required)
+	t.UniqueIndex("uidx_posts_lower_slug").Expr("lower(slug)")
+}
+```
+
+For the full list of column types, modifiers, `*IndexBuilder` methods, `Runner` APIs, and error sentinels, read [references/api-reference.md](./references/api-reference.md).
+
+## Standard Workflows
+
+### 1. First-Time Project Setup
+
+1. Install the CLI if missing: `go install github.com/is-adjekofori/gokit/cmd/mkit@latest`.
+2. Initialize config and migrations folder:
+   ```bash
+   mkit init --pkg ./internal/models --dsn-env DATABASE_URL --dialect postgres
+   ```
+3. Verify model discovery:
+   ```bash
+   mkit inspect
+   ```
+4. Generate and inspect the initial changelog:
+   ```bash
+   mkit generate initial_schema
+   mkit preview 0001 --down
+   ```
+
+### 2. Evolving an Existing Schema
+
+1. Update the Go `Migrator` struct(s) to reflect the desired target schema.
+2. Inspect detected drift against existing YAML changelogs (no DB required):
+   ```bash
+   mkit check --verbose
+   ```
+3. Generate the next changelog:
+   - **If you renamed a table or column:** run `mkit generate <name>` interactively so the user can confirm the rename (or inspect `--dry-run` first). **Do not** pass `--no-prompt` when a rename is intended—`--no-prompt` turns renames into `DROP` + `ADD` and destroys existing data.
+   - **If only adding/modifying/intentionally dropping objects:** `mkit generate <name> --no-prompt` is safe in non-interactive shells.
+4. Preview both upward and rollback SQL offline before touching any database:
+   ```bash
+   mkit preview <version> --down
+   ```
+   Check the rendered SQL carefully for any `-- NOTE:` (e.g., `USING` cast on type change) or `-- WARNING:` (e.g., column recreation or destructive rollback).
+5. Apply only after confirming the target database with the user:
+   ```bash
+   mkit status
+   mkit up
+   ```
+
+### 3. Rolling Back Migrations
+
+1. Preview the exact rollback SQL first: `mkit preview <version> --down`.
+2. Confirm with the user before mutating a database, then run:
+   ```bash
+   mkit down        # rolls back 1 step (default)
+   mkit down 2      # rolls back N steps (positional argument, NOT --steps)
+   ```
+
+### 4. Embedding Migrations & Drift Tests in Go Code
+
+- Embed `migrations/*.yml` with `//go:embed`, open a `*sql.DB`, wrap it with `postgres.NewProvider(db)`, and pass both to `mkit.NewRunner(mkit.RunnerConfig{Provider: provider, FS: migFS, Models: ...})`.
+- Call `runner.Up(ctx)` to apply pending migrations and `runner.CheckSync(ctx)` at startup to verify DB ↔ changelogs ↔ models.
+- Add an offline `go test` drift guard using `mkit.CheckDriftDir(dir, models...)` (no DB required).
+
+For complete CLI flags, `mkit.config.yml` options, dialect resolution, and PostgreSQL behavior, read [references/cli-and-config.md](./references/cli-and-config.md).
+
+## Critical Guardrails & Gotchas
+
+- **SQL quoting in `.Default(...)`:** String literals must include SQL single quotes (`Default("'active'")`, not `Default("active")`). SQL functions/literals do not (`Default("now()")`, `Default("false")`, `Default("0")`).
+- **Generated column exclusions:** Never combine `.Default(...)` with `.AutoIncrement()` or `.GeneratedStored` / `.GeneratedVirtual` / `.GeneratedIdentity`. Never combine `.AutoIncrement()` with `.Generated*()`. `GeneratedIdentity` and `AutoIncrement` only apply to `IntColumn` and `Int64Column`.
+- **Index rules:**
+  - Expression indexes (`.Expr(...)`) **require** an explicit non-empty name; column-only indexes may pass `""` for deterministic default naming (`idx_<table>_<cols>` / `uidx_<table>_<cols>`).
+  - Key modifiers (`.Asc()`, `.Desc()`, `.NullsFirst()`, `.NullsLast()`, `.OpClass(...)`) apply to the **most recently added key** and must follow a positional column, `.Col(...)`, or `.Expr(...)`.
+  - `.NullsNotDistinct()` is only valid on `UniqueIndex(...)`.
+  - `.Include(...)` columns must exist on the table and cannot duplicate a plain key column (including a column used inside an `.Expr(...)` is allowed).
+- **PostgreSQL limits:**
+  - `UNIQUE`, `ASC`/`DESC`, and `NULLS FIRST`/`LAST` require B-Tree (default or `IndexBTree`).
+  - `INCLUDE` is supported on `btree`, `gist`, and `spgist`—rejected on `gin`, `hash`, and `brin`.
+  - Version requirements: `STORED` (PG 12+), `DROP EXPRESSION` (PG 13+), `NULLS NOT DISTINCT` (PG 15+), `SET EXPRESSION AS` (PG 17+), `VIRTUAL` generated columns (PG 18+).
+- **No silent default dialect:** `mkit preview` requires `--dialect` or `dialect` in `mkit.config.yml`. DB commands infer dialect from `--dsn`/`dsn_env` if `dialect` is omitted.
+- **No live DB mutations without confirmation:** Never run `mkit up` or `mkit down` against a live database unless the user explicitly asks you to apply or roll back.
+
+## Verification Checklist
+
+Before finishing any schema or migration change, verify:
+1. `mkit check` exits cleanly with zero drift between Go models and YAML changelogs.
+2. `mkit preview <new_version> --down` succeeds and prints valid, expected UP and DOWN SQL.
+3. `go test ./...` builds and passes (including any `CheckDriftDir` tests).
