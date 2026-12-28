@@ -55,8 +55,9 @@ Create `mkit.config.yml` and the migrations directory.
 - `--force` (overwrite existing config)
 
 ### `mkit inspect`
-Scan configured Go packages, list discovered `Migrator` models, and print collected schema YAML.
+Scan configured Go packages, list discovered `Migrator` models, and validate the collected schema (without printing schema YAML by default).
 - `--config`, `--pkg`
+- `--verbose` — also print the collected schema YAML
 
 ### `mkit generate <name>` (aliases: `gen`, `diff`)
 Replay existing changelogs, diff against Go models, resolve renames, and write the next `.yml` changelog.

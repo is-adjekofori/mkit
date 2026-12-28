@@ -83,7 +83,7 @@ Commands:
   generate <name>     Scan packages, diff against YAML changelogs, and write a new changelog
                       (aliases: gen, diff)
   preview <version>   Render UP SQL for a changelog version (add --down to include inferred DOWN SQL)
-  inspect             List discovered Migrator models and print the collected schema YAML
+  inspect             List discovered Migrator models and validate schema (add --verbose to print schema YAML)
   check               Verify models match stored YAML changelogs (add --db to also verify the database)
   up                  Apply pending YAML changelogs to the database on the fly
   down [steps]        Roll back the last N applied migrations (default 1)
@@ -270,6 +270,7 @@ func runInspect(args []string, workDir string, stdout, stderr io.Writer) error {
 
 	var (
 		cfgPath  = fs.String("config", "", "Path to mkit config file (default mkit.config.yml)")
+		verbose  = fs.Bool("verbose", false, "Print the collected schema YAML")
 		pkgsFlag stringSliceFlag
 	)
 	fs.Var(&pkgsFlag, "pkg", "Package pattern to scan (repeatable, overrides mkit.config.yml)")
@@ -298,13 +299,28 @@ func runInspect(args []string, workDir string, stdout, stderr io.Writer) error {
 		return nil
 	}
 
+	if !*verbose {
+		if err := runHarness(workDir, disc, harnessOptions{
+			Action:  "inspect",
+			Verbose: false,
+		}, strings.NewReader(""), stdout, stderr); err != nil {
+			return err
+		}
+		fmt.Fprintf(stdout, "Discovered %d Migrator model(s):\n", len(disc.Models))
+		for _, m := range disc.Models {
+			fmt.Fprintf(stdout, "  - %s.%s\n", m.ImportPath, m.TypeName)
+		}
+		return nil
+	}
+
 	fmt.Fprintf(stdout, "# Discovered %d Migrator model(s):\n", len(disc.Models))
 	for _, m := range disc.Models {
 		fmt.Fprintf(stdout, "#   - %s.%s\n", m.ImportPath, m.TypeName)
 	}
 
 	return runHarness(workDir, disc, harnessOptions{
-		Action: "inspect",
+		Action:  "inspect",
+		Verbose: true,
 	}, strings.NewReader(""), stdout, stderr)
 }
 

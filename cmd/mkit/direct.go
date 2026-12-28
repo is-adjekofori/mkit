@@ -241,7 +241,8 @@ func runDirectCheckDB(workDir string, disc *DiscoverResult, opts directDBOptions
 	//    model-only harness (zero provider/driver dependencies needed in user module).
 	var schemaBuf bytes.Buffer
 	if err := runHarness(workDir, disc, harnessOptions{
-		Action: "inspect",
+		Action:  "inspect",
+		Verbose: true,
 	}, strings.NewReader(""), &schemaBuf, stderr); err != nil {
 		return err
 	}

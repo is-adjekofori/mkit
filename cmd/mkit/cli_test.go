@@ -340,19 +340,33 @@ func TestCLI_EndToEndWorkflowWithDSNInferenceAndDBCommands(t *testing.T) {
 		t.Fatalf("mkit init should not write a silent default dialect:\n%s", string(cfgBytes))
 	}
 
-	// 2. mkit inspect discovers User and Job, warns on unexportedModel.
+	// 2. mkit inspect discovers User and Job, warns on unexportedModel, and omits YAML unless --verbose is passed.
 	stdout.Reset()
 	stderr.Reset()
 	if err := run([]string{"inspect"}, projDir, strings.NewReader(""), &stdout, &stderr); err != nil {
 		t.Fatalf("mkit inspect failed: %v\nstderr: %s", err, stderr.String())
 	}
 	if !strings.Contains(stdout.String(), "example.com/sampleapp/internal/domain.User") ||
-		!strings.Contains(stdout.String(), "example.com/sampleapp/internal/domain.Job") ||
-		!strings.Contains(stdout.String(), "name: users") {
+		!strings.Contains(stdout.String(), "example.com/sampleapp/internal/domain.Job") {
 		t.Fatalf("unexpected inspect output:\n%s", stdout.String())
+	}
+	if strings.Contains(stdout.String(), "name: users") || strings.Contains(stdout.String(), "tables:") {
+		t.Fatalf("default mkit inspect should not print schema YAML:\n%s", stdout.String())
 	}
 	if !strings.Contains(stderr.String(), "unexported model") {
 		t.Errorf("expected unexported model warning on stderr, got: %s", stderr.String())
+	}
+
+	// 2b. mkit inspect --verbose prints both discovered models and the collected schema YAML.
+	stdout.Reset()
+	stderr.Reset()
+	if err := run([]string{"inspect", "--verbose"}, projDir, strings.NewReader(""), &stdout, &stderr); err != nil {
+		t.Fatalf("mkit inspect --verbose failed: %v\nstderr: %s", err, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "example.com/sampleapp/internal/domain.User") ||
+		!strings.Contains(stdout.String(), "example.com/sampleapp/internal/domain.Job") ||
+		!strings.Contains(stdout.String(), "name: users") {
+		t.Fatalf("unexpected inspect --verbose output:\n%s", stdout.String())
 	}
 
 	// 3. mkit generate initial_schema writes ONLY YAML changelog to custom dir (no dialect needed).

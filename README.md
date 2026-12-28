@@ -117,7 +117,7 @@ func (Post) Migrate(t *mkit.TableBuilder) {
 
 ### 3. Inspect and generate your first changelog
 
-Verify that `mkit` discovers your models and see the collected schema:
+Verify that `mkit` discovers and validates your models (add `--verbose` to also print the collected schema YAML):
 
 ```bash
 mkit inspect
@@ -408,7 +408,7 @@ Raw DSNs are never printed in error messages or written to temporary harness fil
 | Command                  | Purpose                                                                          | Touches DB?      | Runs Go models? |
 | ------------------------ | -------------------------------------------------------------------------------- | ---------------- | --------------- |
 | `mkit init`              | Create `mkit.config.yml` and migrations directory                                | No               | No              |
-| `mkit inspect`           | List discovered `Migrator` models and print collected schema YAML                | No               | Yes             |
+| `mkit inspect`           | List discovered `Migrator` models and validate schema (`--verbose` prints schema YAML) | No               | Yes             |
 | `mkit generate <name>`   | Diff models against changelogs and write next YAML file (aliases: `gen`, `diff`) | No               | Yes             |
 | `mkit preview <version>` | Print rendered UP SQL (`--down` also prints inferred DOWN SQL)                   | No               | No              |
 | `mkit check`             | Verify Go models match stored YAML changelogs (non-zero exit on drift)           | Only with `--db` | Yes             |

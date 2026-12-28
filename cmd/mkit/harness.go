@@ -97,12 +97,14 @@ func main() {
 			fmt.Fprintf(os.Stderr, "mkit inspect: %v\n", err)
 			os.Exit(1)
 		}
-		raw, err := mkit.MarshalSchema(schema)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "mkit inspect: %v\n", err)
-			os.Exit(1)
+		if {{ .Verbose }} {
+			raw, err := mkit.MarshalSchema(schema)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "mkit inspect: %v\n", err)
+				os.Exit(1)
+			}
+			_, _ = os.Stdout.Write(raw)
 		}
-		_, _ = os.Stdout.Write(raw)
 
 	case "generate":
 		var resolver mkit.RenameResolver
