@@ -637,6 +637,10 @@ All exported errors can be checked with `errors.Is`:
 
 ## AI Agent Skill
 
-This repository ships a ready-to-use Agent Skill for `mkit` at [`/.agents/skills/mkit/`](../.agents/skills/mkit/SKILL.md) (with concise workflows, guardrails, and API/CLI references).
+This repository ships a ready-to-use Agent Skill for `mkit` at [`/.agents/skills/mkit/`](../.agents/skills/mkit/SKILL.md) (with workflows, guardrails, and API/CLI references) so AI coding agents know `mkit`'s declarative `Migrator` API, fluent `*IndexBuilder`, generated columns, CLI commands, and migration safety rules out of the box.
 
-Copy the `mkit/` folder into your project's `.agents/skills/mkit/` (or your global `~/.gemini/config/skills/mkit/`) so your AI coding agent knows `mkit`'s declarative `Migrator` API, fluent `*IndexBuilder`, generated columns, CLI commands, and migration safety rules out of the box.
+Install it into your project or machine with:
+
+```bash
+npx skills add is-adjekofori/gokit
+```
