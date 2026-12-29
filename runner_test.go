@@ -57,6 +57,8 @@ func (p *memProvider) RenderUp(cl *mkit.Changelog, prev *mkit.Schema) ([]string,
 			stmts = append(stmts, fmt.Sprintf("CREATE INDEX %q ON %q", op.Index.Name, op.Table))
 		case mkit.OpDropIndex:
 			stmts = append(stmts, fmt.Sprintf("DROP INDEX %q", op.Name))
+		case mkit.OpRawSQL:
+			stmts = append(stmts, op.Up...)
 		default:
 			stmts = append(stmts, string(op.Type))
 		}
@@ -89,6 +91,11 @@ func (p *memProvider) RenderDown(cl *mkit.Changelog, prev *mkit.Schema) ([]strin
 			stmts = append(stmts, fmt.Sprintf("DROP INDEX %q", op.Index.Name))
 		case mkit.OpDropIndex:
 			stmts = append(stmts, fmt.Sprintf("CREATE INDEX %q ON %q", op.Name, op.Table))
+		case mkit.OpRawSQL:
+			if op.Down == nil {
+				return nil, fmt.Errorf("%w: raw_sql has no down statements", mkit.ErrIrreversibleMigration)
+			}
+			stmts = append(stmts, op.Down...)
 		default:
 			stmts = append(stmts, "UNDO "+string(op.Type))
 		}

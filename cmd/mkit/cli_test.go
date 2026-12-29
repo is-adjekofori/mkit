@@ -1042,3 +1042,134 @@ func TestCLI_DirectInProcessUpDownStatusAndCheckDB(t *testing.T) {
 		t.Fatalf("unexpected direct check --db --verbose output:\n%s", stderr.String())
 	}
 }
+
+func TestCLI_GenerateEmptyAndRawSQLPreview(t *testing.T) {
+	workDir := t.TempDir()
+	var stdout, stderr bytes.Buffer
+
+	// 1. mkit generate --empty --dry-run works without any Go models or go.mod.
+	if err := run([]string{"generate", "enable_rls", "--empty", "--dry-run"}, workDir, strings.NewReader(""), &stdout, &stderr); err != nil {
+		t.Fatalf("generate --empty --dry-run: %v\nstderr: %s", err, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "0001_enable_rls.yml") {
+		t.Fatalf("unexpected dry-run output:\n%s", stdout.String())
+	}
+	if _, err := os.Stat(filepath.Join(workDir, "migrations", "0001_enable_rls.yml")); !os.IsNotExist(err) {
+		t.Fatal("dry-run must not write file")
+	}
+
+	// 2. mkit generate --empty writes a valid numbered raw_sql template file with transactional: true.
+	stdout.Reset()
+	stderr.Reset()
+	if err := run([]string{"generate", "enable_rls", "--empty"}, workDir, strings.NewReader(""), &stdout, &stderr); err != nil {
+		t.Fatalf("generate --empty: %v\nstderr: %s", err, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "Created empty changelog: 0001_enable_rls.yml") {
+		t.Fatalf("unexpected generate --empty output:\n%s", stdout.String())
+	}
+	mig1 := filepath.Join(workDir, "migrations", "0001_enable_rls.yml")
+	mig1Raw, err := os.ReadFile(mig1)
+	if err != nil {
+		t.Fatalf("expected 0001_enable_rls.yml to exist: %v", err)
+	}
+	for _, want := range []string{"transactional: true", "- type: raw_sql", "# dialect: postgres", "up: []", "down: []"} {
+		if !strings.Contains(string(mig1Raw), want) {
+			t.Fatalf("generated --empty file missing %q:\n%s", want, mig1Raw)
+		}
+	}
+
+	// 3. Populate 0001 with non-transactional reversible raw_sql, 0002 with down: [] no-op, 0003 with irreversible raw_sql.
+	if err := os.WriteFile(mig1, []byte(`version: 1
+name: enable_rls
+transactional: false
+operations:
+  - type: raw_sql
+    dialect: postgres
+    up:
+      - CREATE INDEX CONCURRENTLY "idx_users_email" ON "users" ("email");
+    down:
+      - DROP INDEX CONCURRENTLY "idx_users_email";
+`), 0o644); err != nil {
+		t.Fatalf("write 0001: %v", err)
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	if err := run([]string{"generate", "backfill_roles", "--empty"}, workDir, strings.NewReader(""), &stdout, &stderr); err != nil {
+		t.Fatalf("generate --empty 0002: %v", err)
+	}
+	mig2 := filepath.Join(workDir, "migrations", "0002_backfill_roles.yml")
+	if err := os.WriteFile(mig2, []byte(`version: 1
+name: backfill_roles
+operations:
+  - type: raw_sql
+    up:
+      - UPDATE "users" SET "role" = 'member' WHERE "role" IS NULL;
+    down: []
+`), 0o644); err != nil {
+		t.Fatalf("write 0002: %v", err)
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	if err := run([]string{"generate", "prune_legacy", "--empty"}, workDir, strings.NewReader(""), &stdout, &stderr); err != nil {
+		t.Fatalf("generate --empty 0003: %v", err)
+	}
+	mig3 := filepath.Join(workDir, "migrations", "0003_prune_legacy.yml")
+	if err := os.WriteFile(mig3, []byte(`version: 1
+name: prune_legacy
+operations:
+  - type: raw_sql
+    up:
+      - DELETE FROM "legacy_rows";
+`), 0o644); err != nil {
+		t.Fatalf("write 0003: %v", err)
+	}
+
+	// 4. Preview 0001 --down shows non-transactional header and UP + DOWN SQL.
+	stdout.Reset()
+	stderr.Reset()
+	if err := run([]string{"preview", "0001", "--dialect", "postgres", "--down"}, workDir, strings.NewReader(""), &stdout, &stderr); err != nil {
+		t.Fatalf("preview 0001 --down: %v\nstderr: %s", err, stderr.String())
+	}
+	out1 := stdout.String()
+	for _, want := range []string{
+		"-- [UP] 0001_enable_rls.yml (postgres, non-transactional)",
+		`CREATE INDEX CONCURRENTLY "idx_users_email" ON "users" ("email");`,
+		"-- [DOWN] 0001_enable_rls.yml (postgres, non-transactional)",
+		`DROP INDEX CONCURRENTLY "idx_users_email";`,
+	} {
+		if !strings.Contains(out1, want) {
+			t.Errorf("preview 0001 missing %q\nfull output:\n%s", want, out1)
+		}
+	}
+
+	// 5. Preview 0002 --down prints -- (no-op) for explicit down: [].
+	stdout.Reset()
+	stderr.Reset()
+	if err := run([]string{"preview", "0002", "--dialect", "postgres", "--down"}, workDir, strings.NewReader(""), &stdout, &stderr); err != nil {
+		t.Fatalf("preview 0002 --down: %v", err)
+	}
+	if !strings.Contains(stdout.String(), "-- [DOWN] 0002_backfill_roles.yml (postgres)\n-- (no-op)") {
+		t.Fatalf("expected -- (no-op) for 0002 down:\n%s", stdout.String())
+	}
+
+	// 6. Preview 0003 (UP only) succeeds cleanly; 0003 --down reports -- IRREVERSIBLE:.
+	stdout.Reset()
+	stderr.Reset()
+	if err := run([]string{"preview", "0003", "--dialect", "postgres"}, workDir, strings.NewReader(""), &stdout, &stderr); err != nil {
+		t.Fatalf("preview 0003 (UP): %v", err)
+	}
+	if !strings.Contains(stdout.String(), `DELETE FROM "legacy_rows";`) || strings.Contains(stdout.String(), "IRREVERSIBLE") {
+		t.Fatalf("unexpected UP-only preview 0003:\n%s", stdout.String())
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	if err := run([]string{"preview", "0003", "--dialect", "postgres", "--down"}, workDir, strings.NewReader(""), &stdout, &stderr); err != nil {
+		t.Fatalf("preview 0003 --down: %v", err)
+	}
+	if !strings.Contains(stdout.String(), "-- IRREVERSIBLE:") {
+		t.Fatalf("expected -- IRREVERSIBLE: notice in preview 0003 --down:\n%s", stdout.String())
+	}
+}

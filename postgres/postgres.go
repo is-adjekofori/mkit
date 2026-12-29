@@ -259,6 +259,16 @@ func (d dialect) renderUpStep(s mkit.Step) ([]string, error) {
 	case mkit.OpDropIndex:
 		return []string{fmt.Sprintf("DROP INDEX %s;", d.quoteIdent(op.Name))}, nil
 
+	case mkit.OpRawSQL:
+		if err := d.checkRawSQLDialect(op.Dialect); err != nil {
+			return nil, err
+		}
+		stmts := make([]string, 0, len(op.Up))
+		for _, raw := range op.Up {
+			stmts = append(stmts, strings.TrimSpace(raw))
+		}
+		return stmts, nil
+
 	default:
 		return nil, fmt.Errorf("%w: unsupported operation type %q", mkit.ErrInvalidOperation, op.Type)
 	}
@@ -360,9 +370,33 @@ func (d dialect) renderDownStep(s mkit.Step) ([]string, error) {
 		}
 		return []string{stmt}, nil
 
+	case mkit.OpRawSQL:
+		if err := d.checkRawSQLDialect(op.Dialect); err != nil {
+			return nil, err
+		}
+		if op.Down == nil {
+			return nil, fmt.Errorf("%w: raw_sql operation has no down statements (set down: [] for an explicit no-op)", mkit.ErrIrreversibleMigration)
+		}
+		if len(op.Down) == 0 {
+			return nil, nil
+		}
+		stmts := make([]string, 0, len(op.Down))
+		for _, raw := range op.Down {
+			stmts = append(stmts, strings.TrimSpace(raw))
+		}
+		return stmts, nil
+
 	default:
 		return nil, fmt.Errorf("%w: unsupported operation type %q", mkit.ErrInvalidOperation, op.Type)
 	}
+}
+
+func (d dialect) checkRawSQLDialect(target string) error {
+	trimmed := strings.ToLower(strings.TrimSpace(target))
+	if trimmed == "" || trimmed == "postgres" || trimmed == "postgresql" {
+		return nil
+	}
+	return fmt.Errorf("%w: raw_sql operation targets dialect %q, cannot render with %q", mkit.ErrInvalidOperation, target, d.Name())
 }
 
 // ---------- DDL builders ----------

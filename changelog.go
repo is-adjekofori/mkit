@@ -12,9 +12,30 @@ const ChangelogVersion = 1
 // (rollback) SQL is inferred by a [Dialect] from an upward Changelog plus the
 // prior [Schema] state.
 type Changelog struct {
-	Version    int         `yaml:"version"`
-	Name       string      `yaml:"name,omitempty"`
-	Operations []Operation `yaml:"operations"`
+	Version       int         `yaml:"version"`
+	Name          string      `yaml:"name,omitempty"`
+	Transactional *bool       `yaml:"transactional,omitempty"`
+	Operations    []Operation `yaml:"operations"`
+}
+
+// IsTransactional reports whether cl should execute inside a single database
+// transaction. It defaults to true when Transactional is omitted (nil).
+func (c *Changelog) IsTransactional() bool {
+	if c == nil || c.Transactional == nil {
+		return true
+	}
+	return *c.Transactional
+}
+
+// SQLStatements is a slice of raw SQL statements that preserves the distinction
+// between nil (omitted in YAML, marking a raw_sql operation irreversible) and
+// an explicit empty slice ([] in YAML, marking an explicit rollback no-op).
+type SQLStatements []string
+
+// IsZero implements yaml.IsZeroer so nil slices are omitted by omitempty while
+// explicit non-nil empty slices marshal as [].
+func (s SQLStatements) IsZero() bool {
+	return s == nil
 }
 
 // OperationType identifies the kind of schema transition described by an
@@ -39,6 +60,7 @@ const (
 	OpDropForeignKey OperationType = "drop_foreign_key"
 	OpCreateIndex    OperationType = "create_index"
 	OpDropIndex      OperationType = "drop_index"
+	OpRawSQL         OperationType = "raw_sql"
 )
 
 // Operation is a single upward schema mutation inside a [Changelog].
@@ -58,4 +80,7 @@ type Operation struct {
 	ForeignKey *ForeignKey       `yaml:"foreign_key,omitempty"` // AddForeignKey
 	Index      *Index            `yaml:"index,omitempty"`       // CreateIndex
 	Name       string            `yaml:"name,omitempty"`        // DropUnique, DropCheck, DropForeignKey, DropIndex
+	Dialect    string            `yaml:"dialect,omitempty"`     // RawSQL (optional dialect guard)
+	Up         SQLStatements     `yaml:"up,omitempty"`          // RawSQL
+	Down       SQLStatements     `yaml:"down,omitempty"`        // RawSQL (nil = irreversible, [] = explicit no-op)
 }

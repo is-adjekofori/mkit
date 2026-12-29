@@ -101,5 +101,9 @@ preview, err := mkit.PreviewDir("./migrations", postgres.New(), "0001")
 - **Tracking table (`"mkit_migrations"`):**
   - Stored internally with columns `version VARCHAR(255) PRIMARY KEY`, `name VARCHAR(255)`, `checksum VARCHAR(128)`, and `applied_at TIMESTAMPTZ`.
   - `LoadApplied` checks `information_schema.tables` in `current_schema()` and returns `(nil, nil)` if the table does not exist — strictly read-only.
-  - `ApplyUp` lazily creates `"mkit_migrations"`, runs all DDL statements, and inserts the tracking row inside a single PostgreSQL transaction.
-  - `ApplyDown` runs all inferred rollback DDL statements and deletes the tracking row inside a single PostgreSQL transaction.
+  - `ApplyUp` lazily creates `"mkit_migrations"`, runs all DDL statements, and inserts the tracking row inside a single PostgreSQL transaction by default.
+  - `ApplyDown` runs all inferred rollback DDL statements and deletes the tracking row inside a single PostgreSQL transaction by default.
+  - When a changelog sets `transactional: false`, `ApplyUp` and `ApplyDown` execute statements sequentially outside `BEGIN ... COMMIT` on a single pinned `*sql.Conn` (for statements like `CREATE INDEX CONCURRENTLY` or `VACUUM`), only inserting/deleting the tracking row after all statements succeed.
+- **Raw SQL (`raw_sql`):**
+  - Supports optional `dialect` guard (`""`, `"postgres"`, or `"postgresql"`; other dialect names fail with `ErrInvalidOperation`).
+  - Omitting `down` returns `ErrIrreversibleMigration` on `RenderDown` / `ApplyDown`; `down: []` is treated as an explicit reversible no-op.

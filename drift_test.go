@@ -384,3 +384,76 @@ func TestCheckDrift_AdvancedIndexes(t *testing.T) {
 		}
 	}
 }
+
+func TestCheckDrift_RawSQLNoDrift(t *testing.T) {
+	dir := t.TempDir()
+
+	v1 := migratorFunc(func(t *mkit.TableBuilder) {
+		t.TableName("users")
+		t.Int64Column("id").PrimaryKey()
+		t.StringColumn("first_name").NotNull()
+		t.StringColumn("last_name").NotNull()
+	})
+	if _, err := mkit.Generate(dir, "init", []mkit.Migrator{v1}, nil, mkit.GenerateOptions{}); err != nil {
+		t.Fatalf("Generate v1: %v", err)
+	}
+
+	// Standalone raw_sql changelog (RLS) introduces zero drift.
+	if _, err := mkit.SaveChangelog(dir, "enable_rls", &mkit.Changelog{
+		Version: mkit.ChangelogVersion,
+		Operations: []mkit.Operation{{
+			Type:    mkit.OpRawSQL,
+			Dialect: "postgres",
+			Up:      []string{`ALTER TABLE "users" ENABLE ROW LEVEL SECURITY;`},
+			Down:    []string{`ALTER TABLE "users" DISABLE ROW LEVEL SECURITY;`},
+		}},
+	}, mkit.SaveOptions{}); err != nil {
+		t.Fatalf("SaveChangelog enable_rls: %v", err)
+	}
+
+	// Inline raw_sql backfill between nullable add_column and NOT NULL alter_column matches NotNull model with zero drift.
+	if _, err := mkit.SaveChangelog(dir, "add_display_name", &mkit.Changelog{
+		Version: mkit.ChangelogVersion,
+		Operations: []mkit.Operation{
+			{
+				Type:  mkit.OpAddColumn,
+				Table: "users",
+				Column: &mkit.Column{
+					Name: "display_name",
+					Type: mkit.TypeString,
+				},
+			},
+			{
+				Type: mkit.OpRawSQL,
+				Up:   []string{`UPDATE "users" SET "display_name" = "first_name" || ' ' || "last_name";`},
+				Down: []string{},
+			},
+			{
+				Type:  mkit.OpAlterColumn,
+				Table: "users",
+				Column: &mkit.Column{
+					Name:    "display_name",
+					Type:    mkit.TypeString,
+					NotNull: true,
+				},
+			},
+		},
+	}, mkit.SaveOptions{}); err != nil {
+		t.Fatalf("SaveChangelog add_display_name: %v", err)
+	}
+
+	v2 := migratorFunc(func(t *mkit.TableBuilder) {
+		t.TableName("users")
+		t.Int64Column("id").PrimaryKey()
+		t.StringColumn("first_name").NotNull()
+		t.StringColumn("last_name").NotNull()
+		t.StringColumn("display_name").NotNull()
+	})
+	report, err := mkit.CheckDriftDir(dir, v2)
+	if err != nil {
+		t.Fatalf("CheckDriftDir: %v", err)
+	}
+	if report.HasDrift() {
+		t.Fatalf("expected zero drift with standalone + inline raw_sql, got:\n%s", report.String())
+	}
+}

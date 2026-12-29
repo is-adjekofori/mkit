@@ -62,13 +62,14 @@ Scan configured Go packages, list discovered `Migrator` models, and validate the
 ### `mkit generate <name>` (aliases: `gen`, `diff`)
 Replay existing changelogs, diff against Go models, resolve renames, and write the next `.yml` changelog.
 - `--config`, `--dir`, `--numbering`, `--pkg`
+- `--empty` — create a numbered `raw_sql` template changelog (`transactional: true`, commented `dialect`, `up: []`, `down: []`) without scanning Go models
 - `--dry-run` — print YAML to stdout without writing a file
 - `--no-prompt` — disable interactive rename prompts (**treats unmatched removals as drops**; do not use when renaming tables/columns)
 
 ### `mkit preview <version>`
-Render UP SQL offline for a specific changelog version (no database connection).
+Render UP SQL offline for a specific changelog version (no database connection). Indicates non-transactional changelogs in the header comment.
 - `--config`, `--dir`, `--dialect`
-- `--down` — also print inferred DOWN (rollback) SQL
+- `--down` — also print inferred DOWN (rollback) SQL (prints `-- (no-op)` for `down: []` and `-- IRREVERSIBLE:` when a `raw_sql` omits `down`)
 
 ### `mkit check`
 Verify Go models match stored YAML changelogs (exits non-zero on drift).
@@ -128,7 +129,11 @@ Print `VERSION / NAME / STATE / APPLIED AT` table (strictly read-only; never cre
     - `INCLUDE`: `btree`, `gist`, `spgist` only (rejected on `gin`, `hash`, `brin`).
 - **Tracking table (`"mkit_migrations"`):**
   - Strictly read-only on `LoadApplied` / `status` / `check --db` / `down` / `up` with 0 pending migrations.
-  - Lazily created inside the same transaction as the first applied migration.
+  - Lazily created inside the same transaction as the first applied migration (or on the pinned connection when `transactional: false`).
+- **Raw SQL (`type: raw_sql`) & `transactional: false`:**
+  - Optional `dialect` guard accepts `""`, `"postgres"`, or `"postgresql"` (case-insensitive); other values fail with `ErrInvalidOperation`.
+  - `down: [...]` runs rollback SQL in listed order; `down: []` is an explicit no-op; omitted `down` fails rollback with `ErrIrreversibleMigration`.
+  - Setting top-level `transactional: false` executes statements sequentially outside `BEGIN ... COMMIT` on a single pinned `*sql.Conn` (only updating `"mkit_migrations"` after all statements succeed).
 - **Safety comments in rendered SQL:**
   - Base-type changes emit `-- NOTE: verify USING cast if table has existing rows`.
   - Inferred rollbacks of `drop_table` / `drop_column` emit `-- WARNING:` noting schema is restored without deleted row data.

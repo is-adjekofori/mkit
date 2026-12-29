@@ -46,6 +46,11 @@ var (
 	// applied migration history via a [Provider] fails.
 	ErrMigrationFailed = errors.New("mkit: migration failed")
 
+	// ErrIrreversibleMigration is returned when attempting to render or execute
+	// a downward (rollback) migration for a changelog containing an irreversible
+	// operation (such as a raw_sql operation that omits its down statements).
+	ErrIrreversibleMigration = errors.New("mkit: migration is irreversible")
+
 	// ErrNotSynced is wrapped by [*SyncError] when [Runner.CheckSync] or
 	// [Runner.CheckDBSync] detects any discrepancy across the [Provider]
 	// history, stored YAML changelogs, or registered Go models.

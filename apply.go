@@ -130,6 +130,8 @@ func applyOperation(state *Schema, idx int, op Operation) error {
 		return applyCreateIndex(state, idx, op)
 	case OpDropIndex:
 		return applyDropIndex(state, idx, op)
+	case OpRawSQL:
+		return applyRawSQL(idx, op)
 	default:
 		return opErr(idx, op, "unknown operation type %q", op.Type)
 	}
@@ -684,6 +686,23 @@ func applyDropIndex(state *Schema, idx int, op Operation) error {
 		}
 	}
 	return opErr(idx, op, "index %q does not exist", name)
+}
+
+func applyRawSQL(idx int, op Operation) error {
+	if len(op.Up) == 0 {
+		return opErr(idx, op, "raw_sql requires at least one upward SQL statement")
+	}
+	for i, stmt := range op.Up {
+		if strings.TrimSpace(stmt) == "" {
+			return opErr(idx, op, "raw_sql up statement #%d must not be empty", i+1)
+		}
+	}
+	for i, stmt := range op.Down {
+		if strings.TrimSpace(stmt) == "" {
+			return opErr(idx, op, "raw_sql down statement #%d must not be empty", i+1)
+		}
+	}
+	return nil
 }
 
 // ---------- validation & cloning helpers ----------

@@ -123,12 +123,18 @@ func (p *Provider) LoadApplied(ctx context.Context) ([]mkit.AppliedRecord, error
 }
 
 // ApplyUp renders and executes the upward SQL for cl (relative to prev) and
-// persists record inside a single PostgreSQL transaction, lazily creating the
-// internal tracking table within that transaction if it does not yet exist.
+// persists record. By default all statements run inside a single PostgreSQL
+// transaction, lazily creating the internal tracking table if it does not yet
+// exist. When cl.IsTransactional() is false, statements execute sequentially
+// outside a transaction on a single pinned connection.
 func (p *Provider) ApplyUp(ctx context.Context, cl *mkit.Changelog, prev *mkit.Schema, record mkit.AppliedRecord) ([]string, error) {
 	stmts, err := p.RenderUp(cl, prev)
 	if err != nil {
 		return nil, fmt.Errorf("mkit/postgres: render up %s (%s): %w", record.Version, record.Name, err)
+	}
+
+	if !cl.IsTransactional() {
+		return p.applyUpNonTx(ctx, stmts, record)
 	}
 
 	tx, err := p.db.BeginTx(ctx, nil)
@@ -183,12 +189,18 @@ func (p *Provider) ApplyUp(ctx context.Context, cl *mkit.Changelog, prev *mkit.S
 }
 
 // ApplyDown infers and executes the downward (rollback) SQL for cl (relative to
-// prev) and deletes the tracking row for version inside a single PostgreSQL
-// transaction.
+// prev) and deletes the tracking row for version. By default all statements run
+// inside a single PostgreSQL transaction; when cl.IsTransactional() is false,
+// statements execute sequentially outside a transaction on a single pinned
+// connection.
 func (p *Provider) ApplyDown(ctx context.Context, cl *mkit.Changelog, prev *mkit.Schema, version string) ([]string, error) {
 	stmts, err := p.RenderDown(cl, prev)
 	if err != nil {
 		return nil, fmt.Errorf("mkit/postgres: render down %s: %w", version, err)
+	}
+
+	if !cl.IsTransactional() {
+		return p.applyDownNonTx(ctx, stmts, version)
 	}
 
 	tx, err := p.db.BeginTx(ctx, nil)
@@ -214,6 +226,78 @@ func (p *Provider) ApplyDown(ctx context.Context, cl *mkit.Changelog, prev *mkit
 
 	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("%w: commit rollback %s: %v", mkit.ErrMigrationFailed, version, err)
+	}
+	return stmts, nil
+}
+
+func (p *Provider) applyUpNonTx(ctx context.Context, stmts []string, record mkit.AppliedRecord) ([]string, error) {
+	conn, err := p.db.Conn(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("%w: acquire connection for non-transactional %s (%s): %v", mkit.ErrMigrationFailed, record.Version, record.Name, err)
+	}
+	defer func() { _ = conn.Close() }()
+
+	exists, err := tableExists(ctx, conn, migrationsTable)
+	if err != nil {
+		return nil, err
+	}
+	if !exists {
+		bootstrapStmts, err := p.renderCreateTrackingTable()
+		if err != nil {
+			return nil, err
+		}
+		for i, stmt := range bootstrapStmts {
+			if _, err := conn.ExecContext(ctx, stmt); err != nil {
+				return nil, fmt.Errorf("%w: create tracking table %q statement #%d: %v\nSQL:\n%s", mkit.ErrMigrationFailed, migrationsTable, i+1, err, stmt)
+			}
+		}
+	}
+
+	for i, stmt := range stmts {
+		if _, err := conn.ExecContext(ctx, stmt); err != nil {
+			return nil, fmt.Errorf("%w: apply %s (%s) (non-transactional) statement #%d: %v\nSQL:\n%s", mkit.ErrMigrationFailed, record.Version, record.Name, i+1, err, stmt)
+		}
+	}
+
+	appliedAt := record.AppliedAt
+	if appliedAt.IsZero() {
+		appliedAt = time.Now().UTC()
+	}
+
+	insertSQL := fmt.Sprintf(
+		"INSERT INTO %s (%s, %s, %s, %s) VALUES ($1, $2, $3, $4)",
+		p.quoteIdent(migrationsTable),
+		p.quoteIdent("version"),
+		p.quoteIdent("name"),
+		p.quoteIdent("checksum"),
+		p.quoteIdent("applied_at"),
+	)
+	if _, err := conn.ExecContext(ctx, insertSQL, record.Version, record.Name, record.Checksum, appliedAt); err != nil {
+		return nil, fmt.Errorf("%w: record version %s (%s): %v", mkit.ErrMigrationFailed, record.Version, record.Name, err)
+	}
+	return stmts, nil
+}
+
+func (p *Provider) applyDownNonTx(ctx context.Context, stmts []string, version string) ([]string, error) {
+	conn, err := p.db.Conn(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("%w: acquire connection for non-transactional rollback %s: %v", mkit.ErrMigrationFailed, version, err)
+	}
+	defer func() { _ = conn.Close() }()
+
+	for i, stmt := range stmts {
+		if _, err := conn.ExecContext(ctx, stmt); err != nil {
+			return nil, fmt.Errorf("%w: rollback %s (non-transactional) statement #%d: %v\nSQL:\n%s", mkit.ErrMigrationFailed, version, i+1, err, stmt)
+		}
+	}
+
+	deleteSQL := fmt.Sprintf(
+		"DELETE FROM %s WHERE %s = $1",
+		p.quoteIdent(migrationsTable),
+		p.quoteIdent("version"),
+	)
+	if _, err := conn.ExecContext(ctx, deleteSQL, version); err != nil {
+		return nil, fmt.Errorf("%w: delete tracking row for %s: %v", mkit.ErrMigrationFailed, version, err)
 	}
 	return stmts, nil
 }

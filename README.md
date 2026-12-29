@@ -351,6 +351,39 @@ Generated YAML files include a reminder header with these rules:
 - **After applying:** **Do not edit** a changelog that has already been applied to a database. `mkit` stores a SHA-256 checksum of each file's bytes and fails with `ErrChecksumMismatch` if an applied file is modified. Instead, update your Go model and run `mkit generate <name>` to create a new migration.
 - **Keep models and changelogs aligned:** If a pre-apply edit changes the resulting schema, make the matching change in your Go `Migrator` model. Otherwise `mkit check` / `Runner.CheckSync` will report drift, and the next `mkit generate` will emit corrective operations.
 
+### Custom `raw_sql` & Non-Transactional Migrations
+
+For data backfills, Row-Level Security (RLS) policies, extensions, triggers, views, or statements PostgreSQL forbids inside a transaction, you can use `type: raw_sql` either **standalone** or **inline** between generated schema operations:
+
+```bash
+# Create a numbered raw_sql template (defaults to transactional: true) without scanning Go models:
+mkit generate enable_users_rls --empty
+```
+
+```yaml
+version: 1
+name: enable_users_rls
+transactional: true # set to false for statements forbidden in transactions (e.g. CONCURRENTLY / VACUUM)
+operations:
+  - type: raw_sql
+    # dialect: postgres # optional dialect guard
+    up:
+      - ALTER TABLE "users" ENABLE ROW LEVEL SECURITY;
+      - |
+        CREATE POLICY "users_tenant_isolation" ON "users"
+        USING (tenant_id = current_setting('app.tenant_id')::bigint);
+    down:
+      - DROP POLICY IF EXISTS "users_tenant_isolation" ON "users";
+      - ALTER TABLE "users" DISABLE ROW LEVEL SECURITY;
+```
+
+- **Inline backfills:** Insert a `raw_sql` operation between generated operations before applying (for example, `add_column` nullable → `raw_sql` `UPDATE` backfill → `alter_column` `not_null: true`). `mkit.Replay` treats `raw_sql` as a schema no-op, so `mkit check` reports zero drift.
+- **Rollback semantics (`down`):**
+  - `down: [...]` — runs those statements on rollback.
+  - `down: []` — explicit reversible no-op on rollback.
+  - `down` omitted — marks the migration **irreversible** (`mkit down` / `Runner.Down` fail with `ErrIrreversibleMigration`; `mkit preview <version>` still renders UP SQL and `--down` prints `-- IRREVERSIBLE:`).
+- **Rule:** Do not use `raw_sql` to create, alter, or drop tables/columns managed by your Go `Migrator` models, since `Replay` does not parse raw SQL into schema state.
+
 ### Numbering Styles
 
 - `sequential` _(default)_ — `0001_init.yml`, `0002_add_posts.yml`. Clean and compact for solo projects and small teams.
@@ -409,7 +442,7 @@ Raw DSNs are never printed in error messages or written to temporary harness fil
 | ------------------------ | -------------------------------------------------------------------------------- | ---------------- | --------------- |
 | `mkit init`              | Create `mkit.config.yml` and migrations directory                                | No               | No              |
 | `mkit inspect`           | List discovered `Migrator` models and validate schema (`--verbose` prints schema YAML) | No               | Yes             |
-| `mkit generate <name>`   | Diff models against changelogs and write next YAML file (aliases: `gen`, `diff`) | No               | Yes             |
+| `mkit generate <name>`   | Diff models against changelogs and write next YAML file (`--empty` creates a `raw_sql` template; aliases: `gen`, `diff`) | No               | Yes (unless `--empty`) |
 | `mkit preview <version>` | Print rendered UP SQL (`--down` also prints inferred DOWN SQL)                   | No               | No              |
 | `mkit check`             | Verify Go models match stored YAML changelogs (non-zero exit on drift)           | Only with `--db` | Yes             |
 | `mkit up`                | Apply pending YAML changelogs (`--steps N` to limit)                             | Yes              | No              |
@@ -628,7 +661,8 @@ All exported errors can be checked with `errors.Is`:
 | `ErrChecksumMismatch`    | An already-applied YAML changelog was modified on disk after execution.                                                                                                           |
 | `ErrMissingChangelog`    | Requested version does not exist in `Preview`, or a version recorded in the DB is missing from the changelog filesystem.                                                          |
 | `ErrNoAppliedMigrations` | `Runner.Down` called when zero migrations have been applied.                                                                                                                      |
-| `ErrMigrationFailed`     | Provider failed while executing DDL, committing a transaction, querying history, or detected out-of-order applied history.                                                        |
+| `ErrMigrationFailed`       | Provider failed while executing DDL, committing a transaction, querying history, or detected out-of-order applied history.                                                        |
+| `ErrIrreversibleMigration` | Attempting to render or run a rollback for a changelog containing an irreversible `raw_sql` operation (omitted `down`).                                                           |
 | `ErrNotSynced`           | Always wrapped by `*SyncError` returned from `Runner.CheckSync` / `Runner.CheckDBSync`.                                                                                           |
 | `ErrPendingMigrations`   | Wrapped by `*SyncError` when unapplied YAML changelogs exist.                                                                                                                     |
 | `ErrSchemaDrift`         | Returned by `DriftReport.Err()` and wrapped by `*SyncError` when Go models differ from replayed YAML changelogs.                                                                  |

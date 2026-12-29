@@ -131,11 +131,11 @@ if err := report.Err(); err != nil { // wraps mkit.ErrSchemaDrift
 
 ### Low-Level Primitives
 
-- `mkit.Preview(migFS, postgres.New(), version)` / `mkit.PreviewDir(dir, postgres.New(), version)` → `*mkit.MigrationPreview` (`.Up`, `.Down`, `.Filename`, `.Version`, `.Name`).
+- `mkit.Preview(migFS, postgres.New(), version)` / `mkit.PreviewDir(dir, postgres.New(), version)` → `*mkit.MigrationPreview` (`.Up`, `.Down`, `.DownErr`, `.Transactional`, `.Filename`, `.Version`, `.Name`).
 - `mkit.Collect(models...)` → `(*mkit.Schema, error)`
 - `mkit.Diff(prev, next, resolver)` → `(*mkit.Changelog, error)` (`nil` resolver treats unmatched removals as drops; `mkit.NewPromptResolver(os.Stdin, os.Stdout)` prompts interactively).
 - `mkit.Apply(base, cl)` / `mkit.Replay(changelogs...)` / `mkit.StepChangelog(cl, prev)`
-- `mkit.Generate(dir, name, models, resolver, opts)`
+- `mkit.Generate(dir, name, models, resolver, opts)` / `mkit.GenerateEmpty(dir, name, opts)`
 
 ---
 
@@ -152,6 +152,7 @@ if err := report.Err(); err != nil { // wraps mkit.ErrSchemaDrift
 | `ErrMissingChangelog` | Version not found in `Preview`, or applied DB version missing from filesystem |
 | `ErrNoAppliedMigrations` | `Runner.Down` called when zero migrations have been applied |
 | `ErrMigrationFailed` | Provider failed executing DDL, committing transaction, or validating history order |
+| `ErrIrreversibleMigration` | Rollback rendered or executed for a changelog with an irreversible `raw_sql` operation (omitted `down`) |
 | `ErrNotSynced` | Always wrapped by `*SyncError` from `CheckSync` / `CheckDBSync` |
 | `ErrPendingMigrations` | Wrapped by `*SyncError` when unapplied changelogs exist |
 | `ErrSchemaDrift` | Returned by `DriftReport.Err()` and wrapped by `*SyncError` on model/changelog drift |

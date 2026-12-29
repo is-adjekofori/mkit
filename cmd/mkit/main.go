@@ -81,7 +81,7 @@ Usage:
 Commands:
   init                Create a starter mkit.config.yml config and migrations directory
   generate <name>     Scan packages, diff against YAML changelogs, and write a new changelog
-                      (aliases: gen, diff)
+                      (aliases: gen, diff; add --empty for a custom raw_sql template)
   preview <version>   Render UP SQL for a changelog version (add --down to include inferred DOWN SQL)
   inspect             List discovered Migrator models and validate schema (add --verbose to print schema YAML)
   check               Verify models match stored YAML changelogs (add --db to also verify the database)
@@ -155,6 +155,7 @@ func runGenerate(args []string, workDir string, stdin io.Reader, stdout, stderr 
 		numFlag  = fs.String("numbering", "", "Numbering style: sequential or timestamp (overrides mkit.config.yml)")
 		dryRun   = fs.Bool("dry-run", false, "Print generated YAML changelog without writing a file")
 		noPrompt = fs.Bool("no-prompt", false, "Disable interactive rename prompts (treat removals as drops)")
+		empty    = fs.Bool("empty", false, "Create an empty numbered changelog template for custom raw_sql migrations")
 		pkgsFlag stringSliceFlag
 	)
 	fs.Var(&pkgsFlag, "pkg", "Package pattern to scan (repeatable, overrides mkit.config.yml)")
@@ -180,6 +181,30 @@ func runGenerate(args []string, workDir string, stdin io.Reader, stdout, stderr 
 	}
 	if *numFlag != "" {
 		cfg.Numbering = *numFlag
+	}
+	if *empty {
+		cf, err := mkit.GenerateEmpty(
+			resolvePath(workDir, cfg.MigrationsDir),
+			name,
+			mkit.GenerateOptions{
+				Numbering: mkit.NumberingStyle(cfg.Numbering),
+				DryRun:    *dryRun,
+			},
+		)
+		if err != nil {
+			return err
+		}
+		if *dryRun {
+			raw, err := mkit.MarshalChangelog(cf.Changelog)
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(stdout, "# Dry run — would write empty changelog %s\n", cf.Filename)
+			_, _ = stdout.Write(raw)
+			return nil
+		}
+		fmt.Fprintf(stdout, "Created empty changelog: %s\n", cf.Filename)
+		return nil
 	}
 	if len(pkgsFlag) > 0 {
 		cfg.Packages = pkgsFlag
@@ -250,15 +275,31 @@ func runPreview(args []string, workDir string, stdout, stderr io.Writer) error {
 		return err
 	}
 
-	fmt.Fprintf(stdout, "-- [UP] %s (%s)\n", preview.Filename, dialect.Name())
-	for _, stmt := range preview.Up {
-		fmt.Fprintln(stdout, stmt)
+	meta := dialect.Name()
+	if !preview.Transactional {
+		meta += ", non-transactional"
+	}
+
+	fmt.Fprintf(stdout, "-- [UP] %s (%s)\n", preview.Filename, meta)
+	if len(preview.Up) == 0 {
+		fmt.Fprintln(stdout, "-- (no-op)")
+	} else {
+		for _, stmt := range preview.Up {
+			fmt.Fprintln(stdout, stmt)
+		}
 	}
 	if *down {
 		fmt.Fprintln(stdout)
-		fmt.Fprintf(stdout, "-- [DOWN] %s (%s)\n", preview.Filename, dialect.Name())
-		for _, stmt := range preview.Down {
-			fmt.Fprintln(stdout, stmt)
+		fmt.Fprintf(stdout, "-- [DOWN] %s (%s)\n", preview.Filename, meta)
+		switch {
+		case preview.DownErr != nil:
+			fmt.Fprintf(stdout, "-- IRREVERSIBLE: %v\n", preview.DownErr)
+		case len(preview.Down) == 0:
+			fmt.Fprintln(stdout, "-- (no-op)")
+		default:
+			for _, stmt := range preview.Down {
+				fmt.Fprintln(stdout, stmt)
+			}
 		}
 	}
 	return nil

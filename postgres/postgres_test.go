@@ -1166,3 +1166,151 @@ func TestRender_AdvancedIndexes(t *testing.T) {
 		}
 	})
 }
+
+func TestRender_RawSQL(t *testing.T) {
+	pg := postgres.New()
+	base, err := mkit.Collect(migratorFunc(func(t *mkit.TableBuilder) {
+		t.TableName("users")
+		t.Int64Column("id").PrimaryKey()
+		t.StringColumn("first_name").NotNull()
+		t.StringColumn("last_name").NotNull()
+	}))
+	if err != nil {
+		t.Fatalf("Collect base: %v", err)
+	}
+
+	t.Run("standalone RLS with postgres and postgresql dialect aliases", func(t *testing.T) {
+		cl := &mkit.Changelog{
+			Version: mkit.ChangelogVersion,
+			Operations: []mkit.Operation{
+				{
+					Type:    mkit.OpRawSQL,
+					Dialect: "postgres",
+					Up: []string{
+						`ALTER TABLE "users" ENABLE ROW LEVEL SECURITY;`,
+						`CREATE POLICY "users_tenant" ON "users" USING (true);`,
+					},
+					Down: []string{
+						`DROP POLICY IF EXISTS "users_tenant" ON "users";`,
+						`ALTER TABLE "users" DISABLE ROW LEVEL SECURITY;`,
+					},
+				},
+				{
+					Type:    mkit.OpRawSQL,
+					Dialect: "PostgreSQL",
+					Up:      []string{`CREATE EXTENSION IF NOT EXISTS "pgcrypto";`},
+					Down:    []string{`DROP EXTENSION IF EXISTS "pgcrypto";`},
+				},
+			},
+		}
+
+		up, err := pg.RenderUp(cl, base)
+		if err != nil {
+			t.Fatalf("RenderUp: %v", err)
+		}
+		wantUp := []string{
+			`ALTER TABLE "users" ENABLE ROW LEVEL SECURITY;`,
+			`CREATE POLICY "users_tenant" ON "users" USING (true);`,
+			`CREATE EXTENSION IF NOT EXISTS "pgcrypto";`,
+		}
+		if !slices.Equal(up, wantUp) {
+			t.Fatalf("up mismatch:\ngot:\n%s\n\nwant:\n%s", strings.Join(up, "\n"), strings.Join(wantUp, "\n"))
+		}
+
+		down, err := pg.RenderDown(cl, base)
+		if err != nil {
+			t.Fatalf("RenderDown: %v", err)
+		}
+		// Operations execute in reverse order; each op's down list runs in its declared order.
+		wantDown := []string{
+			`DROP EXTENSION IF EXISTS "pgcrypto";`,
+			`DROP POLICY IF EXISTS "users_tenant" ON "users";`,
+			`ALTER TABLE "users" DISABLE ROW LEVEL SECURITY;`,
+		}
+		if !slices.Equal(down, wantDown) {
+			t.Fatalf("down mismatch:\ngot:\n%s\n\nwant:\n%s", strings.Join(down, "\n"), strings.Join(wantDown, "\n"))
+		}
+	})
+
+	t.Run("inline backfill with explicit down: [] no-op", func(t *testing.T) {
+		cl := &mkit.Changelog{
+			Version: mkit.ChangelogVersion,
+			Operations: []mkit.Operation{
+				{
+					Type:   mkit.OpAddColumn,
+					Table:  "users",
+					Column: &mkit.Column{Name: "display_name", Type: mkit.TypeString},
+				},
+				{
+					Type: mkit.OpRawSQL,
+					Up:   []string{`UPDATE "users" SET "display_name" = "first_name" || ' ' || "last_name";`},
+					Down: []string{},
+				},
+				{
+					Type:   mkit.OpAlterColumn,
+					Table:  "users",
+					Column: &mkit.Column{Name: "display_name", Type: mkit.TypeString, NotNull: true},
+				},
+			},
+		}
+
+		up, err := pg.RenderUp(cl, base)
+		if err != nil {
+			t.Fatalf("RenderUp: %v", err)
+		}
+		wantUp := []string{
+			`ALTER TABLE "users" ADD COLUMN "display_name" TEXT;`,
+			`UPDATE "users" SET "display_name" = "first_name" || ' ' || "last_name";`,
+			`ALTER TABLE "users" ALTER COLUMN "display_name" SET NOT NULL;`,
+		}
+		if !slices.Equal(up, wantUp) {
+			t.Fatalf("up mismatch:\ngot:\n%s\n\nwant:\n%s", strings.Join(up, "\n"), strings.Join(wantUp, "\n"))
+		}
+
+		down, err := pg.RenderDown(cl, base)
+		if err != nil {
+			t.Fatalf("RenderDown: %v", err)
+		}
+		wantDown := []string{
+			`ALTER TABLE "users" ALTER COLUMN "display_name" DROP NOT NULL;`,
+			`ALTER TABLE "users" DROP COLUMN "display_name";`,
+		}
+		if !slices.Equal(down, wantDown) {
+			t.Fatalf("down mismatch:\ngot:\n%s\n\nwant:\n%s", strings.Join(down, "\n"), strings.Join(wantDown, "\n"))
+		}
+	})
+
+	t.Run("omitted down returns ErrIrreversibleMigration", func(t *testing.T) {
+		cl := &mkit.Changelog{
+			Version: mkit.ChangelogVersion,
+			Operations: []mkit.Operation{{
+				Type: mkit.OpRawSQL,
+				Up:   []string{`DELETE FROM "users" WHERE "id" = 0;`},
+			}},
+		}
+		if _, err := pg.RenderUp(cl, base); err != nil {
+			t.Fatalf("RenderUp: %v", err)
+		}
+		if _, err := pg.RenderDown(cl, base); !errors.Is(err, mkit.ErrIrreversibleMigration) {
+			t.Fatalf("RenderDown = %v, want ErrIrreversibleMigration", err)
+		}
+	})
+
+	t.Run("dialect guard rejects non-postgres dialect", func(t *testing.T) {
+		cl := &mkit.Changelog{
+			Version: mkit.ChangelogVersion,
+			Operations: []mkit.Operation{{
+				Type:    mkit.OpRawSQL,
+				Dialect: "sqlite",
+				Up:      []string{`PRAGMA foreign_keys = ON;`},
+				Down:    []string{},
+			}},
+		}
+		if _, err := pg.RenderUp(cl, base); !errors.Is(err, mkit.ErrInvalidOperation) || !strings.Contains(err.Error(), `targets dialect "sqlite"`) {
+			t.Fatalf("RenderUp(sqlite) = %v, want ErrInvalidOperation mentioning sqlite", err)
+		}
+		if _, err := pg.RenderDown(cl, base); !errors.Is(err, mkit.ErrInvalidOperation) || !strings.Contains(err.Error(), `targets dialect "sqlite"`) {
+			t.Fatalf("RenderDown(sqlite) = %v, want ErrInvalidOperation mentioning sqlite", err)
+		}
+	})
+}

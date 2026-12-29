@@ -11,11 +11,13 @@ import (
 // MigrationPreview holds both the upward and inferred downward SQL statements
 // rendered offline for a single YAML changelog version.
 type MigrationPreview struct {
-	Version  string
-	Name     string
-	Filename string
-	Up       []string
-	Down     []string
+	Version       string
+	Name          string
+	Filename      string
+	Transactional bool
+	Up            []string
+	Down          []string
+	DownErr       error // non-nil (wrapping ErrIrreversibleMigration) if downward SQL cannot be rendered
 }
 
 // Preview loads the YAML changelogs from fsys, replays all preceding versions
@@ -52,15 +54,22 @@ func Preview(fsys fs.FS, dialect Dialect, version string) (*MigrationPreview, er
 				return nil, fmt.Errorf("mkit: validate %s (%s): %w", f.Version, f.Name, err)
 			}
 			downStmts, err := dialect.RenderDown(f.Changelog, schema)
+			var downErr error
 			if err != nil {
-				return nil, fmt.Errorf("mkit: render down %s (%s): %w", f.Version, f.Name, err)
+				if errors.Is(err, ErrIrreversibleMigration) {
+					downErr = fmt.Errorf("mkit: render down %s (%s): %w", f.Version, f.Name, err)
+				} else {
+					return nil, fmt.Errorf("mkit: render down %s (%s): %w", f.Version, f.Name, err)
+				}
 			}
 			return &MigrationPreview{
-				Version:  f.Version,
-				Name:     f.Name,
-				Filename: f.Filename,
-				Up:       upStmts,
-				Down:     downStmts,
+				Version:       f.Version,
+				Name:          f.Name,
+				Filename:      f.Filename,
+				Transactional: f.Changelog.IsTransactional(),
+				Up:            upStmts,
+				Down:          downStmts,
+				DownErr:       downErr,
 			}, nil
 		}
 

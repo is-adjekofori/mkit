@@ -204,3 +204,101 @@ func TestStore_GenerateSequentialTimestampCustomDirAndDryRun(t *testing.T) {
 		t.Fatalf("expected ErrInvalidSchema on unsupported schema version, got %v", err)
 	}
 }
+
+func TestGenerateEmpty(t *testing.T) {
+	dir := t.TempDir()
+
+	// DryRun computes version without writing a file.
+	dry, err := mkit.GenerateEmpty(dir, "Enable RLS", mkit.GenerateOptions{DryRun: true})
+	if err != nil {
+		t.Fatalf("GenerateEmpty dry-run: %v", err)
+	}
+	if dry.Filename != "0001_enable_rls.yml" || dry.Version != "0001" {
+		t.Fatalf("dry = %+v, want 0001_enable_rls.yml", dry)
+	}
+	if _, err := os.Stat(filepath.Join(dir, dry.Filename)); !os.IsNotExist(err) {
+		t.Fatal("dry-run must not write file")
+	}
+
+	// Real write creates a valid, loadable raw_sql template with transactional: true.
+	cf1, err := mkit.GenerateEmpty(dir, "Enable RLS", mkit.GenerateOptions{})
+	if err != nil {
+		t.Fatalf("GenerateEmpty 1: %v", err)
+	}
+	if cf1.Filename != "0001_enable_rls.yml" {
+		t.Fatalf("cf1.Filename = %q", cf1.Filename)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, cf1.Filename))
+	if err != nil {
+		t.Fatalf("read written file: %v", err)
+	}
+	wantTemplate := strings.Join([]string{
+		"version: 1",
+		"name: enable_rls",
+		"transactional: true",
+		"operations:",
+		"  - type: raw_sql",
+		"    # dialect: postgres",
+		"    up: []",
+		"    down: []",
+	}, "\n")
+	if !strings.Contains(string(raw), wantTemplate) {
+		t.Fatalf("unexpected --empty template:\ngot:\n%s\n\nwant substring:\n%s", raw, wantTemplate)
+	}
+
+	// Subsequent GenerateEmpty increments version and LoadChangelogs parses both cleanly.
+	cf2, err := mkit.GenerateEmpty(dir, "backfill", mkit.GenerateOptions{})
+	if err != nil {
+		t.Fatalf("GenerateEmpty 2: %v", err)
+	}
+	if cf2.Filename != "0002_backfill.yml" {
+		t.Fatalf("cf2.Filename = %q", cf2.Filename)
+	}
+
+	files, err := mkit.LoadChangelogs(os.DirFS(dir))
+	if err != nil || len(files) != 2 {
+		t.Fatalf("LoadChangelogs = (%d files, %v), want 2", len(files), err)
+	}
+	if !files[0].Changelog.IsTransactional() {
+		t.Fatal("expected GenerateEmpty template to set transactional: true by default")
+	}
+	if len(files[0].Changelog.Operations) != 1 ||
+		files[0].Changelog.Operations[0].Type != mkit.OpRawSQL ||
+		len(files[0].Changelog.Operations[0].Up) != 0 ||
+		files[0].Changelog.Operations[0].Down == nil ||
+		len(files[0].Changelog.Operations[0].Down) != 0 {
+		t.Fatalf("unexpected default raw_sql op: %+v", files[0].Changelog.Operations)
+	}
+	// Unfilled template is intentionally rejected by Replay until up statements are added.
+	if _, err := mkit.Replay(files[0].Changelog); !errors.Is(err, mkit.ErrInvalidOperation) {
+		t.Fatalf("Replay(unfilled template) = %v, want ErrInvalidOperation", err)
+	}
+
+	// Normal saved changelogs include inline raw_sql usage guidance in the header comment.
+	normalDir := t.TempDir()
+	normalCF, err := mkit.Generate(normalDir, "init", []mkit.Migrator{sampleUser{}}, nil, mkit.GenerateOptions{})
+	if err != nil {
+		t.Fatalf("Generate normal: %v", err)
+	}
+	normalRaw, err := os.ReadFile(filepath.Join(normalDir, normalCF.Filename))
+	if err != nil {
+		t.Fatalf("read normal changelog: %v", err)
+	}
+	if !strings.Contains(string(normalRaw), "Inline raw_sql:") || !strings.Contains(string(normalRaw), "- type: raw_sql") {
+		t.Fatalf("expected inline raw_sql comment example in normal changelog header:\n%s", normalRaw)
+	}
+
+	// Timestamp numbering works too.
+	tsDir := t.TempDir()
+	fixedNow := func() time.Time { return time.Date(2026, 12, 29, 1, 2, 3, 0, time.UTC) }
+	tsCF, err := mkit.GenerateEmpty(tsDir, "add_ext", mkit.GenerateOptions{
+		Numbering: mkit.NumberingTimestamp,
+		Now:       fixedNow,
+	})
+	if err != nil {
+		t.Fatalf("GenerateEmpty timestamp: %v", err)
+	}
+	if tsCF.Filename != "20261229010203_add_ext.yml" {
+		t.Fatalf("tsCF.Filename = %q", tsCF.Filename)
+	}
+}

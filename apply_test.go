@@ -569,3 +569,134 @@ func TestApply_AdvancedIndexes(t *testing.T) {
 		})
 	}
 }
+
+func TestApply_RawSQLAndTransactional(t *testing.T) {
+	base := mustCollect(t, migratorFunc(func(t *mkit.TableBuilder) {
+		t.TableName("users")
+		t.Int64Column("id").PrimaryKey()
+		t.StringColumn("first_name").NotNull()
+		t.StringColumn("last_name").NotNull()
+	}))
+
+	nonTx := false
+	cl := &mkit.Changelog{
+		Version:       mkit.ChangelogVersion,
+		Name:          "backfill_and_rls",
+		Transactional: &nonTx,
+		Operations: []mkit.Operation{
+			{
+				Type:  mkit.OpAddColumn,
+				Table: "users",
+				Column: &mkit.Column{
+					Name:    "display_name",
+					Type:    mkit.TypeString,
+					NotNull: false,
+				},
+			},
+			{
+				Type: mkit.OpRawSQL,
+				Up:   []string{`UPDATE "users" SET "display_name" = "first_name" || ' ' || "last_name";`},
+				Down: []string{}, // explicit reversible no-op
+			},
+			{
+				Type:  mkit.OpAlterColumn,
+				Table: "users",
+				Column: &mkit.Column{
+					Name:    "display_name",
+					Type:    mkit.TypeString,
+					NotNull: true,
+				},
+			},
+			{
+				Type:    mkit.OpRawSQL,
+				Dialect: "postgres",
+				Up:      []string{`ALTER TABLE "users" ENABLE ROW LEVEL SECURITY;`},
+				Down:    []string{`ALTER TABLE "users" DISABLE ROW LEVEL SECURITY;`},
+			},
+			{
+				Type: mkit.OpRawSQL,
+				Up:   []string{`DELETE FROM "legacy_audit";`},
+				// Down omitted (nil) => irreversible
+			},
+		},
+	}
+
+	// Verify YAML round-trip preserves transactional: false and all 3 down states (nil, [], non-empty).
+	raw, err := mkit.MarshalChangelog(cl)
+	if err != nil {
+		t.Fatalf("MarshalChangelog: %v", err)
+	}
+	rawStr := string(raw)
+	if !strings.Contains(rawStr, "transactional: false") {
+		t.Fatalf("expected transactional: false in YAML:\n%s", rawStr)
+	}
+	if !strings.Contains(rawStr, "down: []") {
+		t.Fatalf("expected explicit down: [] in YAML:\n%s", rawStr)
+	}
+
+	parsed, err := mkit.UnmarshalChangelog(raw)
+	if err != nil {
+		t.Fatalf("UnmarshalChangelog: %v", err)
+	}
+	if parsed.IsTransactional() {
+		t.Fatal("expected parsed.IsTransactional() == false")
+	}
+	if parsed.Operations[1].Down == nil || len(parsed.Operations[1].Down) != 0 {
+		t.Fatalf("expected non-nil empty Down for op #1, got %#v", parsed.Operations[1].Down)
+	}
+	if !slices.Equal(parsed.Operations[3].Down, mkit.SQLStatements{`ALTER TABLE "users" DISABLE ROW LEVEL SECURITY;`}) {
+		t.Fatalf("unexpected op #3 Down: %#v", parsed.Operations[3].Down)
+	}
+	if parsed.Operations[4].Down != nil {
+		t.Fatalf("expected nil Down (irreversible) for op #4, got %#v", parsed.Operations[4].Down)
+	}
+
+	// Default changelog (omitted transactional) reports IsTransactional() == true.
+	if !(&mkit.Changelog{Version: 1}).IsTransactional() {
+		t.Fatal("expected omitted Transactional to default to true")
+	}
+
+	// Apply replays inline add_column -> raw_sql -> alter_column into NotNull display_name.
+	after, err := mkit.Apply(base, parsed)
+	if err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	col := after.Table("users").Column("display_name")
+	if col == nil || !col.NotNull {
+		t.Fatalf("expected display_name NOT NULL after Apply, got %+v", col)
+	}
+
+	// Validation errors.
+	invalid := []struct {
+		name    string
+		op      mkit.Operation
+		wantMsg string
+	}{
+		{
+			name:    "empty up list",
+			op:      mkit.Operation{Type: mkit.OpRawSQL},
+			wantMsg: "at least one upward SQL statement",
+		},
+		{
+			name:    "blank up statement",
+			op:      mkit.Operation{Type: mkit.OpRawSQL, Up: []string{"   "}},
+			wantMsg: "up statement #1 must not be empty",
+		},
+		{
+			name:    "blank down statement",
+			op:      mkit.Operation{Type: mkit.OpRawSQL, Up: []string{"SELECT 1;"}, Down: []string{"SELECT 1;", "  "}},
+			wantMsg: "down statement #2 must not be empty",
+		},
+	}
+	for _, tc := range invalid {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := mkit.Apply(base, &mkit.Changelog{
+				Version:    mkit.ChangelogVersion,
+				Operations: []mkit.Operation{tc.op},
+			})
+			if !errors.Is(err, mkit.ErrInvalidOperation) || !strings.Contains(err.Error(), tc.wantMsg) {
+				t.Fatalf("Apply err = %v, want ErrInvalidOperation containing %q", err, tc.wantMsg)
+			}
+		})
+	}
+}

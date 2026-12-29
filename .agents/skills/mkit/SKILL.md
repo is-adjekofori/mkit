@@ -108,7 +108,17 @@ For the full list of column types, modifiers, `*IndexBuilder` methods, `Runner` 
    mkit up
    ```
 
-### 3. Rolling Back Migrations
+### 3. Custom `raw_sql` & Non-Transactional Migrations
+
+Use `type: raw_sql` for data backfills, RLS policies, extensions, views, triggers, or statements a database forbids inside a transaction (for example, PostgreSQL `CREATE INDEX CONCURRENTLY` / `VACUUM` or SQLite `PRAGMA` / `VACUUM`):
+
+- **Standalone:** run `mkit generate <name> --empty` (skips Go model scanning; generates a `raw_sql` skeleton with `transactional: true`, commented `dialect`, and `up: []`/`down: []`). Fill in at least one statement under `up:` (unfilled `up: []` is rejected by `mkit check` / `mkit up`), set `down:` as needed, and change `transactional: false` only for statements forbidden inside transactions.
+- **Inline:** insert a `type: raw_sql` operation between generated operations before applying (e.g., `add_column` nullable → `raw_sql` `UPDATE` backfill → `alter_column` `not_null: true`).
+- **Rollback (`down`):** `down: [...]` runs those SQL statements; `down: []` is an explicit reversible no-op; omitting `down` marks the migration **irreversible** (`mkit down` fails with `ErrIrreversibleMigration`).
+- **Non-transactional (`transactional: false`):** Vendor-agnostic changelog setting honored by any `Provider` (including `mkit/postgres`, which runs statements outside `BEGIN ... COMMIT` on a single pinned connection).
+- **Do not** use `raw_sql` to create/alter/drop tables or columns managed by `Migrator` models (`Replay` treats `raw_sql` as a schema no-op).
+
+### 4. Rolling Back Migrations
 
 1. Preview the exact rollback SQL first: `mkit preview <version> --down`.
 2. Confirm with the user before mutating a database, then run:
@@ -117,7 +127,7 @@ For the full list of column types, modifiers, `*IndexBuilder` methods, `Runner` 
    mkit down 2      # rolls back N steps (positional argument, NOT --steps)
    ```
 
-### 4. Embedding Migrations & Drift Tests in Go Code
+### 5. Embedding Migrations & Drift Tests in Go Code
 
 - Embed `migrations/*.yml` with `//go:embed`, open a `*sql.DB`, wrap it with `postgres.NewProvider(db)`, and pass both to `mkit.NewRunner(mkit.RunnerConfig{Provider: provider, FS: migFS, Models: ...})`.
 - Call `runner.Up(ctx)` to apply pending migrations and `runner.CheckSync(ctx)` at startup to verify DB ↔ changelogs ↔ models.

@@ -103,3 +103,59 @@ func TestPreview_OfflineUpAndDownAndErrors(t *testing.T) {
 		t.Fatalf("Preview(empty version) = %v, want ErrInvalidOperation", err)
 	}
 }
+
+func TestPreview_RawSQLAndIrreversible(t *testing.T) {
+	prov := newMemProvider()
+	fsys := fstest.MapFS{
+		"0001_rls.yml": &fstest.MapFile{Data: []byte(`version: 1
+name: rls
+transactional: false
+operations:
+  - type: raw_sql
+    up:
+      - ALTER TABLE "users" ENABLE ROW LEVEL SECURITY;
+    down:
+      - ALTER TABLE "users" DISABLE ROW LEVEL SECURITY;
+`)},
+		"0002_noop_down.yml": &fstest.MapFile{Data: []byte(`version: 1
+name: noop_down
+operations:
+  - type: raw_sql
+    up:
+      - UPDATE "users" SET "role" = 'member' WHERE "role" IS NULL;
+    down: []
+`)},
+		"0003_irreversible.yml": &fstest.MapFile{Data: []byte(`version: 1
+name: irreversible
+operations:
+  - type: raw_sql
+    up:
+      - DELETE FROM "legacy_rows";
+`)},
+	}
+
+	p1, err := mkit.Preview(fsys, prov, "0001")
+	if err != nil {
+		t.Fatalf("Preview(0001): %v", err)
+	}
+	if p1.Transactional || p1.DownErr != nil || len(p1.Up) != 1 || len(p1.Down) != 1 {
+		t.Fatalf("unexpected p1: %+v", p1)
+	}
+
+	p2, err := mkit.Preview(fsys, prov, "0002")
+	if err != nil {
+		t.Fatalf("Preview(0002): %v", err)
+	}
+	if !p2.Transactional || p2.DownErr != nil || len(p2.Up) != 1 || len(p2.Down) != 0 {
+		t.Fatalf("unexpected p2: %+v", p2)
+	}
+
+	// Irreversible raw_sql: Preview succeeds with Up populated and DownErr wrapping ErrIrreversibleMigration.
+	p3, err := mkit.Preview(fsys, prov, "0003")
+	if err != nil {
+		t.Fatalf("Preview(0003) should not fail for irreversible migration: %v", err)
+	}
+	if len(p3.Up) != 1 || len(p3.Down) != 0 || !errors.Is(p3.DownErr, mkit.ErrIrreversibleMigration) {
+		t.Fatalf("unexpected p3: %+v", p3)
+	}
+}

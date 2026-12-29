@@ -351,3 +351,101 @@ func TestProvider_LoadAppliedLazyBootstrapApplyUpDownAndRollback(t *testing.T) {
 		t.Fatalf("LoadApplied(query err) = %v, want ErrMigrationFailed", err)
 	}
 }
+
+func TestProvider_NonTransactionalAndIrreversible(t *testing.T) {
+	ctx := context.Background()
+	state := &fakePGState{}
+	db := sql.OpenDB(&fakePGConnector{state: state})
+	defer db.Close()
+
+	provider, err := postgres.NewProvider(db)
+	if err != nil {
+		t.Fatalf("NewProvider: %v", err)
+	}
+
+	nonTx := false
+	cl := &mkit.Changelog{
+		Version:       mkit.ChangelogVersion,
+		Name:          "concurrent_idx",
+		Transactional: &nonTx,
+		Operations: []mkit.Operation{{
+			Type:    mkit.OpRawSQL,
+			Dialect: "postgres",
+			Up:      []string{`CREATE INDEX CONCURRENTLY "idx_users_email" ON "users" ("email");`},
+			Down:    []string{`DROP INDEX CONCURRENTLY "idx_users_email";`},
+		}},
+	}
+	emptySchema := &mkit.Schema{Version: mkit.SchemaVersion}
+
+	// 1. Failure mid-migration does NOT record the tracking row and notes non-transactional mode.
+	state.failExecContains = "CREATE INDEX CONCURRENTLY"
+	_, err = provider.ApplyUp(ctx, cl, emptySchema, mkit.AppliedRecord{
+		Version:  "0001",
+		Name:     "concurrent_idx",
+		Checksum: "sha-1",
+	})
+	if !errors.Is(err, mkit.ErrMigrationFailed) || !strings.Contains(err.Error(), "non-transactional") {
+		t.Fatalf("ApplyUp(non-tx failed) = %v, want ErrMigrationFailed mentioning non-transactional", err)
+	}
+	if len(state.records) != 0 {
+		t.Fatalf("expected zero tracking records after non-tx failure, got %+v", state.records)
+	}
+	if strings.Contains(strings.Join(state.events, "\n"), "BEGIN") {
+		t.Fatalf("non-transactional ApplyUp must not start a transaction:\n%s", strings.Join(state.events, "\n"))
+	}
+
+	// 2. Successful non-transactional ApplyUp runs outside BEGIN/COMMIT and inserts tracking row.
+	state.failExecContains = ""
+	state.events = nil
+	stmts, err := provider.ApplyUp(ctx, cl, emptySchema, mkit.AppliedRecord{
+		Version:  "0001",
+		Name:     "concurrent_idx",
+		Checksum: "sha-1",
+	})
+	if err != nil {
+		t.Fatalf("ApplyUp(non-tx): %v", err)
+	}
+	if len(stmts) != 1 || stmts[0] != `CREATE INDEX CONCURRENTLY "idx_users_email" ON "users" ("email");` {
+		t.Fatalf("unexpected stmts: %v", stmts)
+	}
+	trace := strings.Join(state.events, "\n")
+	if strings.Contains(trace, "BEGIN") || strings.Contains(trace, "COMMIT") {
+		t.Fatalf("non-transactional ApplyUp must not use BEGIN/COMMIT:\n%s", trace)
+	}
+	if len(state.records) != 1 || state.records[0].Version != "0001" {
+		t.Fatalf("expected 0001 recorded, got %+v", state.records)
+	}
+
+	// 3. Non-transactional ApplyDown runs outside BEGIN/COMMIT and removes tracking row.
+	state.events = nil
+	downStmts, err := provider.ApplyDown(ctx, cl, emptySchema, "0001")
+	if err != nil {
+		t.Fatalf("ApplyDown(non-tx): %v", err)
+	}
+	if len(downStmts) != 1 || downStmts[0] != `DROP INDEX CONCURRENTLY "idx_users_email";` {
+		t.Fatalf("unexpected downStmts: %v", downStmts)
+	}
+	downTrace := strings.Join(state.events, "\n")
+	if strings.Contains(downTrace, "BEGIN") || strings.Contains(downTrace, "COMMIT") {
+		t.Fatalf("non-transactional ApplyDown must not use BEGIN/COMMIT:\n%s", downTrace)
+	}
+	if len(state.records) != 0 {
+		t.Fatalf("expected 0 records after ApplyDown, got %+v", state.records)
+	}
+
+	// 4. Irreversible raw_sql fails ApplyDown with ErrIrreversibleMigration without executing SQL.
+	irrev := &mkit.Changelog{
+		Version: mkit.ChangelogVersion,
+		Operations: []mkit.Operation{{
+			Type: mkit.OpRawSQL,
+			Up:   []string{`DELETE FROM "legacy";`},
+		}},
+	}
+	state.events = nil
+	if _, err := provider.ApplyDown(ctx, irrev, emptySchema, "0002"); !errors.Is(err, mkit.ErrIrreversibleMigration) {
+		t.Fatalf("ApplyDown(irreversible) = %v, want ErrIrreversibleMigration", err)
+	}
+	if len(state.events) != 0 {
+		t.Fatalf("irreversible ApplyDown must not execute DB queries, got: %v", state.events)
+	}
+}
