@@ -28,7 +28,7 @@ type Provider struct {
 // NewProvider validates db and returns a ready-to-use PostgreSQL [Provider].
 func NewProvider(db *sql.DB) (*Provider, error) {
 	if db == nil {
-		return nil, errors.New("mkit/postgres: nil database handle")
+		return nil, errors.New("mkit/dialect/postgres: nil database handle")
 	}
 	return &Provider{db: db}, nil
 }
@@ -129,7 +129,7 @@ func (p *Provider) LoadApplied(ctx context.Context) ([]mkit.AppliedRecord, error
 func (p *Provider) ApplyUp(ctx context.Context, cl *mkit.Changelog, prev *mkit.Schema, record mkit.AppliedRecord) ([]string, error) {
 	stmts, err := p.RenderUp(cl, prev)
 	if err != nil {
-		return nil, fmt.Errorf("mkit/postgres: render up %s (%s): %w", record.Version, record.Name, err)
+		return nil, fmt.Errorf("mkit/dialect/postgres: render up %s (%s): %w", record.Version, record.Name, err)
 	}
 
 	if !cl.IsTransactional() {
@@ -195,7 +195,7 @@ func (p *Provider) ApplyUp(ctx context.Context, cl *mkit.Changelog, prev *mkit.S
 func (p *Provider) ApplyDown(ctx context.Context, cl *mkit.Changelog, prev *mkit.Schema, version string) ([]string, error) {
 	stmts, err := p.RenderDown(cl, prev)
 	if err != nil {
-		return nil, fmt.Errorf("mkit/postgres: render down %s: %w", version, err)
+		return nil, fmt.Errorf("mkit/dialect/postgres: render down %s: %w", version, err)
 	}
 
 	if !cl.IsTransactional() {

@@ -503,10 +503,11 @@ func diffColumnAttrs(prev, next *Column) []string {
 	if !slices.Equal(prev.EnumValues, next.EnumValues) {
 		diffs = append(diffs, fmt.Sprintf("enum_values: %v -> %v", prev.EnumValues, next.EnumValues))
 	}
-	prevGen := effectiveGenerated(prev)
-	nextGen := effectiveGenerated(next)
-	if !generatedEqual(prevGen, nextGen) {
-		diffs = append(diffs, fmt.Sprintf("generated: %s -> %s", formatGenerated(prevGen), formatGenerated(nextGen)))
+	if prev.AutoIncrement != next.AutoIncrement || prev.AutoIncrementStrict != next.AutoIncrementStrict {
+		diffs = append(diffs, fmt.Sprintf("auto_increment: %s -> %s", formatAutoIncrement(prev), formatAutoIncrement(next)))
+	}
+	if !generatedEqual(prev.Generated, next.Generated) {
+		diffs = append(diffs, fmt.Sprintf("generated: %s -> %s", formatGenerated(prev.Generated), formatGenerated(next.Generated)))
 	}
 	if prev.NotNull != next.NotNull {
 		diffs = append(diffs, fmt.Sprintf("not_null: %t -> %t", prev.NotNull, next.NotNull))
@@ -521,6 +522,16 @@ func diffColumnAttrs(prev, next *Column) []string {
 		diffs = append(diffs, fmt.Sprintf("check: %q -> %q", prev.Check, next.Check))
 	}
 	return diffs
+}
+
+func formatAutoIncrement(c *Column) string {
+	if c == nil || !c.AutoIncrement {
+		return "false"
+	}
+	if c.AutoIncrementStrict {
+		return "true (strict)"
+	}
+	return "true"
 }
 
 func formatGenerated(g *GeneratedColumn) string {

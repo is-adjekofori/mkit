@@ -10,7 +10,8 @@ import (
 // each supported database engine.
 //
 // Vendor implementations live in dedicated subpackages (for example,
-// github.com/is-adjekofori/mkit/postgres) and translate vendor-neutral
+// github.com/is-adjekofori/mkit/dialect/postgres or
+// github.com/is-adjekofori/mkit/dialect/mysql) and translate vendor-neutral
 // [Changelog] operations into upward statements while inferring downward
 // (rollback) statements from the prior schema state.
 //
@@ -55,8 +56,8 @@ func RegisterDialect(d Dialect, aliases ...string) error {
 }
 
 // DialectByName resolves a registered [Dialect] by name (case-insensitive).
-// Dialect subpackages (such as mkit/postgres) register themselves in init when
-// imported.
+// Dialect subpackages (such as dialect/postgres or dialect/mysql) register
+// themselves in init when imported.
 func DialectByName(name string) (Dialect, error) {
 	key := strings.ToLower(strings.TrimSpace(name))
 	if key == "" {

@@ -293,13 +293,13 @@ func TestDiff_TableRenamePreservesIncomingFKAndAppliesInnerChanges(t *testing.T)
 	prev := mustCollect(t,
 		migratorFunc(func(t *mkit.TableBuilder) {
 			t.TableName("users")
-			t.Int64Column("id").PrimaryKey().AutoIncrement()
+			t.Int64Column("id").PrimaryKey().AutoIncrement(false)
 			t.StringColumn("bio")
 			t.Index("idx_users_bio", "bio")
 		}),
 		migratorFunc(func(t *mkit.TableBuilder) {
 			t.TableName("jobs")
-			t.Int64Column("id").PrimaryKey().AutoIncrement()
+			t.Int64Column("id").PrimaryKey().AutoIncrement(false)
 			t.Int64Column("owner_id").NotNull().References("users", "id").ConstraintName("fk_jobs_owner").OnDelete(mkit.Cascade)
 		}),
 	)
@@ -307,13 +307,13 @@ func TestDiff_TableRenamePreservesIncomingFKAndAppliesInnerChanges(t *testing.T)
 	next := mustCollect(t,
 		migratorFunc(func(t *mkit.TableBuilder) {
 			t.TableName("accounts")
-			t.Int64Column("id").PrimaryKey().AutoIncrement()
+			t.Int64Column("id").PrimaryKey().AutoIncrement(false)
 			t.StringColumn("about").NotNull()
 			t.Index("idx_accounts_about", "about")
 		}),
 		migratorFunc(func(t *mkit.TableBuilder) {
 			t.TableName("jobs")
-			t.Int64Column("id").PrimaryKey().AutoIncrement()
+			t.Int64Column("id").PrimaryKey().AutoIncrement(false)
 			t.Int64Column("owner_id").NotNull().References("accounts", "id").ConstraintName("fk_jobs_owner").OnDelete(mkit.Cascade)
 		}),
 	)
@@ -537,7 +537,7 @@ func TestDiff_ComplexOrderingEdgeCases(t *testing.T) {
 		}))
 		next := mustCollect(t, migratorFunc(func(t *mkit.TableBuilder) {
 			t.TableName("products")
-			t.Int64Column("id").PrimaryKey().AutoIncrement()
+			t.Int64Column("id").PrimaryKey().AutoIncrement(false)
 			t.StringColumn("code").NotNull().Unique().MaxLen(64)
 			t.DecimalColumn("price", 12, 2).NotNull().Default("1.00").Check("price > 0")
 			t.EnumColumn("status", "draft", "live", "archived").NotNull()
@@ -568,7 +568,7 @@ func TestDiff_MultiStepReplayCycle(t *testing.T) {
 	// Replay(past...) -> prev; Collect(models...) -> next; Diff -> clN; append clN!
 	v1 := mustCollect(t, migratorFunc(func(t *mkit.TableBuilder) {
 		t.TableName("users")
-		t.Int64Column("id").PrimaryKey().AutoIncrement()
+		t.Int64Column("id").PrimaryKey().AutoIncrement(false)
 		t.StringColumn("email").NotNull().Unique()
 		t.StringColumn("bio")
 	}))
@@ -576,14 +576,14 @@ func TestDiff_MultiStepReplayCycle(t *testing.T) {
 	v2 := mustCollect(t,
 		migratorFunc(func(t *mkit.TableBuilder) {
 			t.TableName("users")
-			t.Int64Column("id").PrimaryKey().AutoIncrement()
+			t.Int64Column("id").PrimaryKey().AutoIncrement(false)
 			t.StringColumn("email").NotNull().Unique().MaxLen(255)
 			t.StringColumn("about").NotNull().Default("''")
 			t.DateTimeColumn("created_at").NotNull().Default("now()")
 		}),
 		migratorFunc(func(t *mkit.TableBuilder) {
 			t.TableName("posts")
-			t.Int64Column("id").PrimaryKey().AutoIncrement()
+			t.Int64Column("id").PrimaryKey().AutoIncrement(false)
 			t.Int64Column("author_id").NotNull().Index().References("users", "id").OnDelete(mkit.Cascade)
 			t.StringColumn("title").NotNull()
 		}),
@@ -592,14 +592,14 @@ func TestDiff_MultiStepReplayCycle(t *testing.T) {
 	v3 := mustCollect(t,
 		migratorFunc(func(t *mkit.TableBuilder) {
 			t.TableName("accounts")
-			t.Int64Column("id").PrimaryKey().AutoIncrement()
+			t.Int64Column("id").PrimaryKey().AutoIncrement(false)
 			t.StringColumn("email").NotNull().Unique().MaxLen(255)
 			t.StringColumn("about").NotNull().Default("''")
 			t.DateTimeColumn("created_at").NotNull().Default("now()")
 		}),
 		migratorFunc(func(t *mkit.TableBuilder) {
 			t.TableName("posts")
-			t.Int64Column("id").PrimaryKey().AutoIncrement()
+			t.Int64Column("id").PrimaryKey().AutoIncrement(false)
 			t.Int64Column("author_id").NotNull().Index().References("accounts", "id").OnDelete(mkit.Cascade)
 			t.StringColumn("headline").NotNull()
 			t.EnumColumn("state", "draft", "published").NotNull().Default("'draft'")
@@ -685,11 +685,10 @@ func TestDiff_MultiStepReplayCycle(t *testing.T) {
 	}
 }
 
-func TestDiff_GeneratedColumnsAndAutoIncrementCompatibility(t *testing.T) {
-	// v1 uses legacy AutoIncrement() and a stored generated column.
+func TestDiff_GeneratedColumnsAndAutoIncrementStrict(t *testing.T) {
 	v1, err := mkit.Collect(migratorFunc(func(t *mkit.TableBuilder) {
 		t.TableName("order_items")
-		t.Int64Column("id").PrimaryKey().AutoIncrement()
+		t.Int64Column("id").PrimaryKey().AutoIncrement(false)
 		t.IntColumn("qty").NotNull()
 		t.DecimalColumn("price", 10, 2).NotNull()
 		t.DecimalColumn("total", 12, 2).GeneratedStored("price * qty").NotNull()
@@ -698,25 +697,10 @@ func TestDiff_GeneratedColumnsAndAutoIncrementCompatibility(t *testing.T) {
 		t.Fatalf("Collect v1: %v", err)
 	}
 
-	// Refactoring AutoIncrement() -> GeneratedIdentity(false) is semantically identical (ErrNoChanges).
-	v1IdentDefault, err := mkit.Collect(migratorFunc(func(t *mkit.TableBuilder) {
-		t.TableName("order_items")
-		t.Int64Column("id").PrimaryKey().GeneratedIdentity(false)
-		t.IntColumn("qty").NotNull()
-		t.DecimalColumn("price", 10, 2).NotNull()
-		t.DecimalColumn("total", 12, 2).GeneratedStored("price * qty").NotNull()
-	}))
-	if err != nil {
-		t.Fatalf("Collect v1IdentDefault: %v", err)
-	}
-	if _, err := mkit.Diff(v1, v1IdentDefault, nil); !errors.Is(err, mkit.ErrNoChanges) {
-		t.Fatalf("Diff(AutoIncrement, GeneratedIdentity(false)) = %v, want ErrNoChanges", err)
-	}
-
-	// Upgrading AutoIncrement -> GeneratedIdentity(true) and updating generated expression produces OpAlterColumn.
+	// Upgrading AutoIncrement(false) -> AutoIncrement(true) and updating generated expression produces OpAlterColumn.
 	v2, err := mkit.Collect(migratorFunc(func(t *mkit.TableBuilder) {
 		t.TableName("order_items")
-		t.Int64Column("id").PrimaryKey().GeneratedIdentity(true)
+		t.Int64Column("id").PrimaryKey().AutoIncrement(true)
 		t.IntColumn("qty").NotNull()
 		t.DecimalColumn("price", 10, 2).NotNull()
 		t.DecimalColumn("total", 12, 2).GeneratedVirtual("price * qty * 1.1").NotNull()

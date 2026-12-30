@@ -7,7 +7,7 @@ import (
 	"testing"
 
 	"github.com/is-adjekofori/mkit"
-	"github.com/is-adjekofori/mkit/postgres"
+	"github.com/is-adjekofori/mkit/dialect/postgres"
 )
 
 type migratorFunc func(t *mkit.TableBuilder)
@@ -136,7 +136,7 @@ func TestInitialCreateTableUpAndDown(t *testing.T) {
 	v1 := mustCollect(t,
 		migratorFunc(func(t *mkit.TableBuilder) {
 			t.TableName("users")
-			t.Int64Column("id").PrimaryKey().AutoIncrement()
+			t.Int64Column("id").PrimaryKey().AutoIncrement(false)
 			t.StringColumn("email").NotNull().Unique().MaxLen(255)
 			t.EnumColumn("role", "user", "admin", "owner's").NotNull().Default("'user'")
 			t.DateTimeColumn("created_at").NotNull().Default("now()")
@@ -145,7 +145,7 @@ func TestInitialCreateTableUpAndDown(t *testing.T) {
 		}),
 		migratorFunc(func(t *mkit.TableBuilder) {
 			t.TableName("jobs")
-			t.Int64Column("id").PrimaryKey().AutoIncrement()
+			t.Int64Column("id").PrimaryKey().AutoIncrement(false)
 			t.Int64Column("client_id").NotNull().Index().References("users", "id").OnDelete(mkit.Cascade).OnUpdate(mkit.NoAction)
 			t.StringColumn("title").NotNull()
 			t.DecimalColumn("budget", 12, 2)
@@ -212,14 +212,14 @@ func TestRenameTableAndColumnConstraintPropagation(t *testing.T) {
 
 	prev := mustCollect(t, migratorFunc(func(t *mkit.TableBuilder) {
 		t.TableName("users")
-		t.Int64Column("id").PrimaryKey().AutoIncrement()
+		t.Int64Column("id").PrimaryKey().AutoIncrement(false)
 		t.StringColumn("email").NotNull().Unique()
 		t.EnumColumn("role", "user", "admin").NotNull()
 		t.IntColumn("score").Check("score >= 0")
 	}))
 	next := mustCollect(t, migratorFunc(func(t *mkit.TableBuilder) {
 		t.TableName("accounts")
-		t.Int64Column("id").PrimaryKey().AutoIncrement()
+		t.Int64Column("id").PrimaryKey().AutoIncrement(false)
 		t.StringColumn("contact_email").NotNull().Unique()
 		t.EnumColumn("role", "user", "admin").NotNull()
 		t.IntColumn("score").Check("score >= 0")
@@ -383,7 +383,7 @@ func TestAlterColumnGranularity(t *testing.T) {
 		}))
 		next := mustCollect(t, migratorFunc(func(t *mkit.TableBuilder) {
 			t.TableName("events")
-			t.Int64Column("seq").NotNull().AutoIncrement()
+			t.Int64Column("seq").NotNull().AutoIncrement(false)
 		}))
 
 		cl, _ := mkit.Diff(prev, next, nil)
@@ -459,7 +459,7 @@ func TestDropTableAndDropColumnRollbackWarnings(t *testing.T) {
 	prev := mustCollect(t,
 		migratorFunc(func(t *mkit.TableBuilder) {
 			t.TableName("users")
-			t.Int64Column("id").PrimaryKey().AutoIncrement()
+			t.Int64Column("id").PrimaryKey().AutoIncrement(false)
 			t.StringColumn("legacy_code").MaxLen(32).Default("'n/a'")
 		}),
 		migratorFunc(func(t *mkit.TableBuilder) {
@@ -472,7 +472,7 @@ func TestDropTableAndDropColumnRollbackWarnings(t *testing.T) {
 	next := mustCollect(t,
 		migratorFunc(func(t *mkit.TableBuilder) {
 			t.TableName("users")
-			t.Int64Column("id").PrimaryKey().AutoIncrement()
+			t.Int64Column("id").PrimaryKey().AutoIncrement(false)
 		}),
 	)
 
@@ -636,8 +636,8 @@ func TestGeneratedColumns_CreateAndAlterTransitions(t *testing.T) {
 	t.Run("CREATE TABLE with stored, virtual, and identity columns", func(t *testing.T) {
 		next, err := mkit.Collect(migratorFunc(func(t *mkit.TableBuilder) {
 			t.TableName("order_items")
-			t.Int64Column("id").PrimaryKey().GeneratedIdentity(true)
-			t.IntColumn("seq").GeneratedIdentity(false)
+			t.Int64Column("id").PrimaryKey().AutoIncrement(true)
+			t.IntColumn("seq").AutoIncrement(false)
 			t.DecimalColumn("price", 10, 2).NotNull()
 			t.IntColumn("qty").NotNull()
 			t.DecimalColumn("total", 12, 2).GeneratedStored("price * qty").NotNull()
@@ -765,14 +765,14 @@ func TestGeneratedColumns_CreateAndAlterTransitions(t *testing.T) {
 		}
 	})
 
-	t.Run("AutoIncrement to GeneratedIdentity(true) switches SET GENERATED ALWAYS in place", func(t *testing.T) {
+	t.Run("AutoIncrement(false) to AutoIncrement(true) switches SET GENERATED ALWAYS in place", func(t *testing.T) {
 		prev, _ := mkit.Collect(migratorFunc(func(t *mkit.TableBuilder) {
 			t.TableName("users")
-			t.Int64Column("id").PrimaryKey().AutoIncrement()
+			t.Int64Column("id").PrimaryKey().AutoIncrement(false)
 		}))
 		next, _ := mkit.Collect(migratorFunc(func(t *mkit.TableBuilder) {
 			t.TableName("users")
-			t.Int64Column("id").PrimaryKey().GeneratedIdentity(true)
+			t.Int64Column("id").PrimaryKey().AutoIncrement(true)
 		}))
 		cl, err := mkit.Diff(prev, next, nil)
 		if err != nil {
@@ -833,7 +833,7 @@ func TestGeneratedColumns_CreateAndAlterTransitions(t *testing.T) {
 		}
 	})
 
-	t.Run("GeneratedStored to GeneratedIdentity(true) runs DROP EXPRESSION + ADD IDENTITY in place", func(t *testing.T) {
+	t.Run("GeneratedStored to AutoIncrement(true) runs DROP EXPRESSION + ADD IDENTITY in place", func(t *testing.T) {
 		prev, _ := mkit.Collect(migratorFunc(func(t *mkit.TableBuilder) {
 			t.TableName("events")
 			t.Int64Column("id").PrimaryKey()
@@ -842,7 +842,7 @@ func TestGeneratedColumns_CreateAndAlterTransitions(t *testing.T) {
 		next, _ := mkit.Collect(migratorFunc(func(t *mkit.TableBuilder) {
 			t.TableName("events")
 			t.Int64Column("id").PrimaryKey()
-			t.Int64Column("seq").GeneratedIdentity(true)
+			t.Int64Column("seq").AutoIncrement(true)
 		}))
 		cl, err := mkit.Diff(prev, next, nil)
 		if err != nil {

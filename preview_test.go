@@ -17,19 +17,19 @@ func TestPreview_OfflineUpAndDownAndErrors(t *testing.T) {
 
 	v1 := migratorFunc(func(t *mkit.TableBuilder) {
 		t.TableName("users")
-		t.Int64Column("id").PrimaryKey().AutoIncrement()
+		t.Int64Column("id").PrimaryKey().AutoIncrement(false)
 		t.StringColumn("email").NotNull()
 		t.StringColumn("bio")
 	})
 	v2 := migratorFunc(func(t *mkit.TableBuilder) {
 		t.TableName("users")
-		t.Int64Column("id").PrimaryKey().AutoIncrement()
+		t.Int64Column("id").PrimaryKey().AutoIncrement(false)
 		t.StringColumn("email").NotNull().Index()
 		t.StringColumn("about")
 	})
 	v3 := migratorFunc(func(t *mkit.TableBuilder) {
 		t.TableName("users")
-		t.Int64Column("id").PrimaryKey().AutoIncrement()
+		t.Int64Column("id").PrimaryKey().AutoIncrement(false)
 		t.StringColumn("email").NotNull().Index()
 		t.StringColumn("about")
 		t.StringColumn("phone").Default("'unknown'")

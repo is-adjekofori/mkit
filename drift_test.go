@@ -16,7 +16,7 @@ func TestCheckDrift_InSyncIncludingColumnOrder(t *testing.T) {
 
 	v1 := migratorFunc(func(t *mkit.TableBuilder) {
 		t.TableName("users")
-		t.Int64Column("id").PrimaryKey().AutoIncrement()
+		t.Int64Column("id").PrimaryKey().AutoIncrement(false)
 		t.StringColumn("email").NotNull().Unique().MaxLen(255)
 		t.StringColumn("bio")
 	})
@@ -27,7 +27,7 @@ func TestCheckDrift_InSyncIncludingColumnOrder(t *testing.T) {
 	// Same schema, reordered column declarations -> must still be in sync.
 	v1Reordered := migratorFunc(func(t *mkit.TableBuilder) {
 		t.TableName("users")
-		t.Int64Column("id").PrimaryKey().AutoIncrement()
+		t.Int64Column("id").PrimaryKey().AutoIncrement(false)
 		t.StringColumn("bio")
 		t.StringColumn("email").NotNull().Unique().MaxLen(255)
 	})
@@ -74,7 +74,7 @@ func TestCheckDrift_UngeneratedModelEditsAndConstraintDiffs(t *testing.T) {
 
 	usersV1 := migratorFunc(func(t *mkit.TableBuilder) {
 		t.TableName("users")
-		t.Int64Column("id").PrimaryKey().AutoIncrement()
+		t.Int64Column("id").PrimaryKey().AutoIncrement(false)
 		t.StringColumn("email").MaxLen(120)
 		t.EnumColumn("role", "user", "admin").NotNull().Default("'user'")
 		t.IntColumn("age")
@@ -101,7 +101,7 @@ func TestCheckDrift_UngeneratedModelEditsAndConstraintDiffs(t *testing.T) {
 	// - add new table "tags"
 	usersV2 := migratorFunc(func(t *mkit.TableBuilder) {
 		t.TableName("users")
-		t.Int64Column("id").PrimaryKey().AutoIncrement()
+		t.Int64Column("id").PrimaryKey().AutoIncrement(false)
 		t.StringColumn("email").NotNull().MaxLen(255)
 		t.EnumColumn("role", "user", "admin", "owner").NotNull().Default("'user'")
 		t.StringColumn("phone").MaxLen(32)
@@ -248,7 +248,7 @@ func TestCheckDrift_GeneratedColumns(t *testing.T) {
 
 	v1 := migratorFunc(func(t *mkit.TableBuilder) {
 		t.TableName("products")
-		t.Int64Column("id").PrimaryKey().AutoIncrement()
+		t.Int64Column("id").PrimaryKey().AutoIncrement(false)
 		t.DecimalColumn("price", 10, 2).NotNull()
 		t.IntColumn("qty").NotNull()
 		t.DecimalColumn("total", 12, 2).GeneratedStored("price * qty").NotNull()
@@ -257,31 +257,15 @@ func TestCheckDrift_GeneratedColumns(t *testing.T) {
 		t.Fatalf("Generate: %v", err)
 	}
 
-	// Refactoring AutoIncrement -> GeneratedIdentity(false) must report zero drift.
-	v1Refactored := migratorFunc(func(t *mkit.TableBuilder) {
-		t.TableName("products")
-		t.Int64Column("id").PrimaryKey().GeneratedIdentity(false)
-		t.DecimalColumn("price", 10, 2).NotNull()
-		t.IntColumn("qty").NotNull()
-		t.DecimalColumn("total", 12, 2).GeneratedStored("price * qty").NotNull()
-	})
-	report, err := mkit.CheckDriftDir(dir, v1Refactored)
-	if err != nil {
-		t.Fatalf("CheckDriftDir refactored: %v", err)
-	}
-	if report.HasDrift() {
-		t.Fatalf("expected no drift when refactoring AutoIncrement to GeneratedIdentity(false), got:\n%s", report.String())
-	}
-
-	// Changing identity mode and generated expression reports concise attribute-level drift.
+	// Changing AutoIncrement strictness and generated expression reports concise attribute-level drift.
 	v2 := migratorFunc(func(t *mkit.TableBuilder) {
 		t.TableName("products")
-		t.Int64Column("id").PrimaryKey().GeneratedIdentity(true)
+		t.Int64Column("id").PrimaryKey().AutoIncrement(true)
 		t.DecimalColumn("price", 10, 2).NotNull()
 		t.IntColumn("qty").NotNull()
 		t.DecimalColumn("total", 12, 2).GeneratedStored("price * qty * 1.1").NotNull()
 	})
-	report, err = mkit.CheckDriftDir(dir, v2)
+	report, err := mkit.CheckDriftDir(dir, v2)
 	if err != nil {
 		t.Fatalf("CheckDriftDir v2: %v", err)
 	}
@@ -290,7 +274,7 @@ func TestCheckDrift_GeneratedColumns(t *testing.T) {
 	}
 	out := report.String()
 	for _, want := range []string{
-		`column "id" differs (generated: identity_default -> identity_always)`,
+		`column "id" differs (auto_increment: true -> true (strict))`,
 		`column "total" differs (generated: stored("price * qty") -> stored("price * qty * 1.1"))`,
 	} {
 		if !strings.Contains(out, want) {

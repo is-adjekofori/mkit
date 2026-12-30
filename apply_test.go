@@ -298,7 +298,7 @@ func TestApply_HandEditedValidationErrors(t *testing.T) {
 			wantMsg: `unsupported generated kind "bogus"`,
 		},
 		{
-			name: "add column with identity generated expr",
+			name: "add column with auto_increment_strict without auto_increment",
 			base: base,
 			cl: &mkit.Changelog{
 				Version: 1,
@@ -306,13 +306,13 @@ func TestApply_HandEditedValidationErrors(t *testing.T) {
 					Type:  mkit.OpAddColumn,
 					Table: "users",
 					Column: &mkit.Column{
-						Name:      "bad_ident",
-						Type:      mkit.TypeInt64,
-						Generated: &mkit.GeneratedColumn{Kind: mkit.GeneratedIdentityAlways, Expr: "1 + 1"},
+						Name:                "bad_ident",
+						Type:                mkit.TypeInt64,
+						AutoIncrementStrict: true,
 					},
 				}},
 			},
-			wantMsg: "must not specify an expression",
+			wantMsg: "auto_increment_strict requires auto_increment",
 		},
 		{
 			name: "add column with generated stored missing expr",

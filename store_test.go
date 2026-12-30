@@ -91,12 +91,12 @@ func TestStore_GenerateSequentialTimestampCustomDirAndDryRun(t *testing.T) {
 
 	userV1 := migratorFunc(func(t *mkit.TableBuilder) {
 		t.TableName("users")
-		t.Int64Column("id").PrimaryKey().AutoIncrement()
+		t.Int64Column("id").PrimaryKey().AutoIncrement(false)
 		t.StringColumn("bio")
 	})
 	userV2 := migratorFunc(func(t *mkit.TableBuilder) {
 		t.TableName("users")
-		t.Int64Column("id").PrimaryKey().AutoIncrement()
+		t.Int64Column("id").PrimaryKey().AutoIncrement(false)
 		t.StringColumn("about").NotNull()
 	})
 

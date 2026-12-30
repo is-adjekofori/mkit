@@ -155,8 +155,14 @@ func validateColumn(tableName string, cb *ColumnBuilder) error {
 		}
 	}
 
+	if col.AutoIncrementStrict && !col.AutoIncrement {
+		return fmt.Errorf("%w: table %q, column %q: AutoIncrementStrict requires AutoIncrement", ErrInvalidSchema, tableName, col.Name)
+	}
 	if col.AutoIncrement && col.Type != TypeInt && col.Type != TypeInt64 {
 		return fmt.Errorf("%w: table %q, column %q: AutoIncrement is only valid on int or int64 columns", ErrInvalidSchema, tableName, col.Name)
+	}
+	if col.AutoIncrement && col.Default != "" {
+		return fmt.Errorf("%w: table %q, column %q: cannot combine AutoIncrement with Default", ErrInvalidSchema, tableName, col.Name)
 	}
 
 	if cb.defaultSet && col.Default == "" {

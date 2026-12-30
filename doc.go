@@ -11,7 +11,7 @@
 //
 //	func (User) Migrate(t *mkit.TableBuilder) {
 //		t.TableName("users")
-//		t.Int64Column("id").PrimaryKey().AutoIncrement()
+//		t.Int64Column("id").PrimaryKey().AutoIncrement(false)
 //		t.StringColumn("email").NotNull().Unique().MaxLen(255)
 //	}
 //
@@ -27,7 +27,8 @@
 //   - [Dialect] renders upward and inferred downward statements offline (see
 //     [Preview] and [PreviewDir]); [Provider] embeds [Dialect] and owns live
 //     database execution and applied-migration persistence (for example,
-//     github.com/is-adjekofori/mkit/postgres).
+//     github.com/is-adjekofori/mkit/dialect/postgres or
+//     github.com/is-adjekofori/mkit/dialect/mysql).
 //   - [Runner] applies ([Runner.Up], [Runner.UpN]), rolls back ([Runner.Down]),
 //     inspects ([Runner.Status]), previews ([Runner.Preview]), and verifies
 //     database and model synchronization ([Runner.CheckSync], [Runner.CheckDBSync]).

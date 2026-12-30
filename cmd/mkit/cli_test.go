@@ -73,7 +73,7 @@ type User struct {
 
 func (User) Migrate(t *mig.TableBuilder) {
 	t.TableName("users")
-	t.Int64Column("id").PrimaryKey().AutoIncrement()
+	t.Int64Column("id").PrimaryKey().AutoIncrement(false)
 	t.StringColumn("email").NotNull().Unique().MaxLen(255)
 	t.StringColumn("bio")
 }
@@ -98,7 +98,7 @@ type Job struct {
 
 func (*Job) Migrate(t *mkit.TableBuilder) {
 	t.TableName("jobs")
-	t.Int64Column("id").PrimaryKey().AutoIncrement()
+	t.Int64Column("id").PrimaryKey().AutoIncrement(false)
 	t.Int64Column("client_id").NotNull().Index().References("users", "id").OnDelete(mkit.Cascade)
 	t.StringColumn("title").NotNull()
 }
@@ -404,7 +404,7 @@ type User struct {
 
 func (User) Migrate(t *mig.TableBuilder) {
 	t.TableName("users")
-	t.Int64Column("id").PrimaryKey().AutoIncrement()
+	t.Int64Column("id").PrimaryKey().AutoIncrement(false)
 	t.StringColumn("email").NotNull().Unique().MaxLen(255)
 	t.StringColumn("about").NotNull()
 	t.StringColumn("phone").MaxLen(32)
@@ -468,6 +468,21 @@ func (User) Migrate(t *mig.TableBuilder) {
 		!strings.Contains(stdout.String(), `ALTER TABLE "users" DROP COLUMN "phone";`) ||
 		!strings.Contains(stdout.String(), `ALTER TABLE "users" RENAME COLUMN "about" TO "bio";`) {
 		t.Fatalf("unexpected preview --down output:\n%s", stdout.String())
+	}
+
+	// 8b. mkit preview --down with explicit --dialect mysql renders MySQL UP and DOWN SQL.
+	stdout.Reset()
+	stderr.Reset()
+	if err := run([]string{"preview", "0002", "--down", "--dialect", "mysql"}, projDir, strings.NewReader(""), &stdout, &stderr); err != nil {
+		t.Fatalf("mkit preview --down --dialect mysql failed: %v\nstderr: %s", err, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "-- [UP] 0002_rename_bio.yml (mysql)") ||
+		!strings.Contains(stdout.String(), "ALTER TABLE `users` RENAME COLUMN `bio` TO `about`;") ||
+		!strings.Contains(stdout.String(), "ALTER TABLE `users` ADD COLUMN `phone` VARCHAR(32);") ||
+		!strings.Contains(stdout.String(), "-- [DOWN] 0002_rename_bio.yml (mysql)") ||
+		!strings.Contains(stdout.String(), "ALTER TABLE `users` DROP COLUMN `phone`;") ||
+		!strings.Contains(stdout.String(), "ALTER TABLE `users` RENAME COLUMN `about` TO `bio`;") {
+		t.Fatalf("unexpected mysql preview --down output:\n%s", stdout.String())
 	}
 
 	// 9. End-to-end mkit up, status, and down against a real SQLite DB file via
@@ -675,15 +690,21 @@ func TestCLI_CheckOfflineAndDB(t *testing.T) {
 	}
 }
 
-func TestCLI_BundledPostgresDirectResolution(t *testing.T) {
+func TestCLI_BundledProvidersDirectResolution(t *testing.T) {
 	if !slices.Contains(sql.Drivers(), "pgx") {
 		t.Fatalf("expected bundled pgx driver in sql.Drivers(), got %v", sql.Drivers())
+	}
+	if !slices.Contains(sql.Drivers(), "mysql") {
+		t.Fatalf("expected bundled mysql driver in sql.Drivers(), got %v", sql.Drivers())
 	}
 	if !mkit.HasProvider("postgres") || !mkit.HasProvider("postgresql") {
 		t.Fatal("expected bundled postgres provider registered in cmd/mkit")
 	}
+	if !mkit.HasProvider("mysql") {
+		t.Fatal("expected bundled mysql provider registered in cmd/mkit")
+	}
 
-	// Directory with NO go.mod at all — built-in postgres resolves directly in-process!
+	// Directory with NO go.mod at all — built-in postgres and mysql resolve directly in-process!
 	standaloneDir := t.TempDir()
 	plan, err := resolveDBExecution(standaloneDir, "up", 0, dbFlags{
 		dsn: "postgres://user:pass@localhost:5432/app?sslmode=disable",
@@ -698,10 +719,23 @@ func TestCLI_BundledPostgresDirectResolution(t *testing.T) {
 		t.Fatalf("got dialect=%q, want postgres", plan.Direct.DialectName)
 	}
 
+	mysqlPlan, err := resolveDBExecution(standaloneDir, "up", 0, dbFlags{
+		dsn: "mysql://user:pass@localhost:3306/app",
+	})
+	if err != nil {
+		t.Fatalf("resolveDBExecution(mysql direct): %v", err)
+	}
+	if mysqlPlan.UseHarness {
+		t.Fatal("expected UseHarness=false for built-in mysql without custom provider_import")
+	}
+	if mysqlPlan.Direct.DialectName != "mysql" {
+		t.Fatalf("got dialect=%q, want mysql", mysqlPlan.Direct.DialectName)
+	}
+
 	// Unregistered provider without --provider-import fails clearly.
 	if _, err := resolveDBExecution(standaloneDir, "up", 0, dbFlags{
-		dsn:     "mysql://user:pass@localhost:3306/app",
-		dialect: "mysql",
+		dsn:     filepath.Join(standaloneDir, "app.db"),
+		dialect: "sqlite",
 	}); err == nil || !strings.Contains(err.Error(), "not built into cmd/mkit") {
 		t.Fatalf("expected clear error for unregistered provider, got %v", err)
 	}
@@ -718,6 +752,84 @@ func TestCLI_BundledPostgresDirectResolution(t *testing.T) {
 	if !plan.UseHarness || plan.Harness.DialectName != "sqlite" || plan.Harness.ProviderImport != "example.com/sampleapp/internal/sqliteprovider" {
 		t.Fatalf("unexpected custom harness plan: %+v", plan)
 	}
+}
+
+func TestNormalizeMySQLDSN(t *testing.T) {
+	t.Run("mysql URL with default port and parseTime", func(t *testing.T) {
+		got, err := normalizeMySQLDSN("mysql://root:s3cr3t@localhost/myapp")
+		if err != nil {
+			t.Fatalf("normalizeMySQLDSN: %v", err)
+		}
+		if !strings.HasPrefix(got, "root:s3cr3t@tcp(localhost:3306)/myapp") {
+			t.Fatalf("got %q, want prefix root:s3cr3t@tcp(localhost:3306)/myapp", got)
+		}
+		if !strings.Contains(got, "parseTime=true") {
+			t.Fatalf("expected parseTime=true in %q", got)
+		}
+	})
+
+	t.Run("mysql URL with explicit port, special password chars, and query params", func(t *testing.T) {
+		got, err := normalizeMySQLDSN("mysql://app:p%40ss%3A1@db.internal:3307/prod?tls=skip-verify&timeout=5s")
+		if err != nil {
+			t.Fatalf("normalizeMySQLDSN: %v", err)
+		}
+		if !strings.HasPrefix(got, "app:p@ss:1@tcp(db.internal:3307)/prod") {
+			t.Fatalf("got %q", got)
+		}
+		if !strings.Contains(got, "parseTime=true") || !strings.Contains(got, "tls=skip-verify") || !strings.Contains(got, "timeout=5s") {
+			t.Fatalf("expected merged query params in %q", got)
+		}
+	})
+
+	t.Run("mysql URL respects explicit parseTime=false", func(t *testing.T) {
+		got, err := normalizeMySQLDSN("mysql://root:pw@localhost:3306/app?parseTime=false")
+		if err != nil {
+			t.Fatalf("normalizeMySQLDSN: %v", err)
+		}
+		if strings.Contains(got, "parseTime=true") {
+			t.Fatalf("should respect explicit parseTime=false, got %q", got)
+		}
+	})
+
+	t.Run("native go-sql-driver DSN adds parseTime=true by default", func(t *testing.T) {
+		got, err := normalizeMySQLDSN("app:pw@tcp(127.0.0.1:3306)/mydb?charset=utf8mb4")
+		if err != nil {
+			t.Fatalf("normalizeMySQLDSN: %v", err)
+		}
+		if !strings.Contains(got, "parseTime=true") || !strings.Contains(got, "charset=utf8mb4") {
+			t.Fatalf("got %q", got)
+		}
+	})
+
+	t.Run("native DSN respects explicit parseTime=false", func(t *testing.T) {
+		got, err := normalizeMySQLDSN("app:pw@tcp(127.0.0.1:3306)/mydb?parseTime=false")
+		if err != nil {
+			t.Fatalf("normalizeMySQLDSN: %v", err)
+		}
+		if strings.Contains(got, "parseTime=true") {
+			t.Fatalf("should respect explicit parseTime=false, got %q", got)
+		}
+	})
+
+	t.Run("invalid inputs never echo credentials", func(t *testing.T) {
+		cases := []string{
+			"",
+			"mysql://user:SUPER_SECRET_PW@:badport/db",
+			"mysql://user:SUPER_SECRET_PW@/db",
+			"mysql://user:SUPER_SECRET_PW@localhost:3306/db?parseTime=notabool",
+			"not-a-valid-dsn-SUPER_SECRET_PW",
+		}
+		for _, raw := range cases {
+			_, err := normalizeMySQLDSN(raw)
+			if err == nil {
+				t.Errorf("expected error for %q, got nil", raw)
+				continue
+			}
+			if strings.Contains(err.Error(), "SUPER_SECRET_PW") {
+				t.Errorf("error leaked credential for %q: %v", raw, err)
+			}
+		}
+	})
 }
 
 // directSQLiteTestDialect & directSQLiteTestProvider exercise cmd/mkit's direct

@@ -8,18 +8,23 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net"
+	"net/url"
 	"os"
 	"strings"
 	"text/tabwriter"
 	"time"
 
+	mysqlDriver "github.com/go-sql-driver/mysql"
 	"github.com/is-adjekofori/mkit"
-	"github.com/is-adjekofori/mkit/postgres"
+	"github.com/is-adjekofori/mkit/dialect/mysql"
+	"github.com/is-adjekofori/mkit/dialect/postgres"
 	_ "github.com/jackc/pgx/v5/stdlib"
 )
 
 func init() {
 	_ = mkit.RegisterProvider("postgres", openBundledPostgres, "postgresql")
+	_ = mkit.RegisterProvider("mysql", openBundledMySQL)
 }
 
 func openBundledPostgres(ctx context.Context, dsn string) (mkit.Provider, func() error, error) {
@@ -37,6 +42,97 @@ func openBundledPostgres(ctx context.Context, dsn string) (mkit.Provider, func()
 		return nil, nil, err
 	}
 	return provider, db.Close, nil
+}
+
+func openBundledMySQL(ctx context.Context, dsn string) (mkit.Provider, func() error, error) {
+	normalized, err := normalizeMySQLDSN(dsn)
+	if err != nil {
+		return nil, nil, err
+	}
+	db, err := sql.Open("mysql", normalized)
+	if err != nil {
+		return nil, nil, fmt.Errorf("open mysql database: %w", err)
+	}
+	if err := db.PingContext(ctx); err != nil {
+		_ = db.Close()
+		return nil, nil, fmt.Errorf("ping mysql database: %w", err)
+	}
+	provider, err := mysql.NewProvider(db)
+	if err != nil {
+		_ = db.Close()
+		return nil, nil, err
+	}
+	return provider, db.Close, nil
+}
+
+// normalizeMySQLDSN accepts either a mysql:// URL or a native go-sql-driver/mysql
+// DSN and returns a normalized go-sql-driver/mysql DSN with parseTime=true
+// enabled by default. Error messages never echo raw credentials or DSNs.
+func normalizeMySQLDSN(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", errors.New("mysql DSN must not be empty")
+	}
+
+	if strings.HasPrefix(strings.ToLower(trimmed), "mysql://") {
+		u, err := url.Parse(trimmed)
+		if err != nil {
+			return "", errors.New("invalid mysql:// DSN URL")
+		}
+		host := u.Hostname()
+		if host == "" {
+			return "", errors.New("mysql:// DSN URL is missing host")
+		}
+		port := u.Port()
+		if port == "" {
+			port = "3306"
+		}
+
+		cfg := mysqlDriver.NewConfig()
+		if u.User != nil {
+			cfg.User = u.User.Username()
+			cfg.Passwd, _ = u.User.Password()
+		}
+		cfg.Net = "tcp"
+		cfg.Addr = net.JoinHostPort(host, port)
+		cfg.DBName = strings.TrimPrefix(u.Path, "/")
+		cfg.Loc = time.UTC
+
+		if u.RawQuery != "" {
+			base := cfg.FormatDSN()
+			sep := "?"
+			if strings.Contains(base, "?") {
+				sep = "&"
+			}
+			parsed, err := mysqlDriver.ParseDSN(base + sep + u.RawQuery)
+			if err != nil {
+				return "", errors.New("invalid mysql:// DSN query parameters")
+			}
+			cfg = parsed
+		}
+		if !hasQueryParamFold(u.Query(), "parseTime") {
+			cfg.ParseTime = true
+		}
+		return cfg.FormatDSN(), nil
+	}
+
+	cfg, err := mysqlDriver.ParseDSN(trimmed)
+	if err != nil {
+		return "", errors.New("invalid mysql DSN format")
+	}
+	if !strings.Contains(strings.ToLower(trimmed), "parsetime=") {
+		cfg.ParseTime = true
+	}
+	return cfg.FormatDSN(), nil
+}
+
+func hasQueryParamFold(q url.Values, key string) bool {
+	for k := range q {
+		if strings.EqualFold(k, key) {
+			return true
+		}
+	}
+	return false
 }
 
 type directDBOptions struct {

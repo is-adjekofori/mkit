@@ -473,6 +473,7 @@ func applyAlterColumn(state *Schema, idx int, op Operation) error {
 	existing.Scale = nextCol.Scale
 	existing.EnumValues = nextCol.EnumValues
 	existing.AutoIncrement = nextCol.AutoIncrement
+	existing.AutoIncrementStrict = nextCol.AutoIncrementStrict
 	existing.NotNull = nextCol.NotNull
 	existing.Unique = nextCol.Unique
 	existing.Default = nextCol.Default
@@ -735,8 +736,14 @@ func validateColumnStruct(col *Column) error {
 			return fmt.Errorf("column %q: max_len must be positive", col.Name)
 		}
 	}
+	if col.AutoIncrementStrict && !col.AutoIncrement {
+		return fmt.Errorf("column %q: auto_increment_strict requires auto_increment", col.Name)
+	}
 	if col.AutoIncrement && col.Type != TypeInt && col.Type != TypeInt64 {
 		return fmt.Errorf("column %q: auto_increment is only valid on int or int64 columns", col.Name)
+	}
+	if col.AutoIncrement && col.Default != "" {
+		return fmt.Errorf("column %q: cannot combine AutoIncrement with Default", col.Name)
 	}
 	if err := validateGeneratedColumn(col); err != nil {
 		return err
@@ -782,13 +789,6 @@ func validateGeneratedColumn(col *Column) error {
 	case GeneratedStored, GeneratedVirtual:
 		if g.Expr == "" {
 			return fmt.Errorf("column %q: generated %s column requires a non-empty expression", col.Name, g.Kind)
-		}
-	case GeneratedIdentityAlways, GeneratedIdentityDefault:
-		if col.Type != TypeInt && col.Type != TypeInt64 {
-			return fmt.Errorf("column %q: GeneratedIdentity is only valid on int or int64 columns", col.Name)
-		}
-		if g.Expr != "" {
-			return fmt.Errorf("column %q: identity generated column must not specify an expression", col.Name)
 		}
 	default:
 		return fmt.Errorf("column %q: unsupported generated kind %q", col.Name, g.Kind)

@@ -510,19 +510,6 @@ func projectRenames(prev *Schema, tableRenames []renamePair, colRenamesByNextTab
 
 // ---------- element comparison helpers ----------
 
-func effectiveGenerated(c *Column) *GeneratedColumn {
-	if c == nil {
-		return nil
-	}
-	if c.Generated != nil {
-		return c.Generated
-	}
-	if c.AutoIncrement {
-		return &GeneratedColumn{Kind: GeneratedIdentityDefault}
-	}
-	return nil
-}
-
 func generatedEqual(a, b *GeneratedColumn) bool {
 	if a == nil && b == nil {
 		return true
@@ -541,7 +528,9 @@ func columnsEqualIgnoringPK(a, b *Column) bool {
 		a.Precision == b.Precision &&
 		a.Scale == b.Scale &&
 		slices.Equal(a.EnumValues, b.EnumValues) &&
-		generatedEqual(effectiveGenerated(a), effectiveGenerated(b)) &&
+		a.AutoIncrement == b.AutoIncrement &&
+		a.AutoIncrementStrict == b.AutoIncrementStrict &&
+		generatedEqual(a.Generated, b.Generated) &&
 		a.NotNull == b.NotNull &&
 		a.Unique == b.Unique &&
 		a.Default == b.Default &&

@@ -19,12 +19,12 @@ func TestRunner_CheckSync_AndRegisterModes(t *testing.T) {
 
 	userModel := migratorFunc(func(t *mkit.TableBuilder) {
 		t.TableName("users")
-		t.Int64Column("id").PrimaryKey().AutoIncrement()
+		t.Int64Column("id").PrimaryKey().AutoIncrement(false)
 		t.StringColumn("email").NotNull()
 	})
 	jobModel := migratorFunc(func(t *mkit.TableBuilder) {
 		t.TableName("jobs")
-		t.Int64Column("id").PrimaryKey().AutoIncrement()
+		t.Int64Column("id").PrimaryKey().AutoIncrement(false)
 		t.Int64Column("user_id").NotNull().References("users", "id")
 	})
 
@@ -87,19 +87,19 @@ func TestRunner_CheckSync_CombinedPendingAndModelDrift(t *testing.T) {
 
 	v1 := migratorFunc(func(t *mkit.TableBuilder) {
 		t.TableName("users")
-		t.Int64Column("id").PrimaryKey().AutoIncrement()
+		t.Int64Column("id").PrimaryKey().AutoIncrement(false)
 		t.StringColumn("email").NotNull()
 	})
 	v2 := migratorFunc(func(t *mkit.TableBuilder) {
 		t.TableName("users")
-		t.Int64Column("id").PrimaryKey().AutoIncrement()
+		t.Int64Column("id").PrimaryKey().AutoIncrement(false)
 		t.StringColumn("email").NotNull()
 		t.StringColumn("bio")
 	})
 	// v3 adds phone in Go code WITHOUT generating a changelog!
 	v3Drifted := migratorFunc(func(t *mkit.TableBuilder) {
 		t.TableName("users")
-		t.Int64Column("id").PrimaryKey().AutoIncrement()
+		t.Int64Column("id").PrimaryKey().AutoIncrement(false)
 		t.StringColumn("email").NotNull()
 		t.StringColumn("bio")
 		t.StringColumn("phone").MaxLen(32)
@@ -169,12 +169,12 @@ func TestRunner_CheckSync_ChecksumMissingAndOutOfOrder(t *testing.T) {
 
 	v1 := migratorFunc(func(t *mkit.TableBuilder) {
 		t.TableName("users")
-		t.Int64Column("id").PrimaryKey().AutoIncrement()
+		t.Int64Column("id").PrimaryKey().AutoIncrement(false)
 		t.StringColumn("email").NotNull().MaxLen(255)
 	})
 	v2 := migratorFunc(func(t *mkit.TableBuilder) {
 		t.TableName("users")
-		t.Int64Column("id").PrimaryKey().AutoIncrement()
+		t.Int64Column("id").PrimaryKey().AutoIncrement(false)
 		t.StringColumn("email").NotNull().MaxLen(255)
 		t.StringColumn("bio")
 	})

@@ -18,7 +18,7 @@ type sampleUser struct{}
 
 func (sampleUser) Migrate(t *mkit.TableBuilder) {
 	t.TableName("users")
-	t.Int64Column("id").PrimaryKey().AutoIncrement()
+	t.Int64Column("id").PrimaryKey().AutoIncrement(false)
 	t.StringColumn("email").NotNull().Unique().MaxLen(255)
 	t.StringColumn("bio") // nullable by default
 	t.IntColumn("login_count").NotNull().Default("0")
@@ -39,7 +39,7 @@ type sampleJob struct{}
 
 func (*sampleJob) Migrate(t *mkit.TableBuilder) {
 	// Deliberately declare columns before TableName to verify order independence.
-	t.Int64Column("id").PrimaryKey().AutoIncrement()
+	t.Int64Column("id").PrimaryKey().AutoIncrement(false)
 	t.Int64Column("client_id").NotNull().Index().References("users", "id").OnDelete(mkit.Cascade).OnUpdate(mkit.NoAction)
 	t.Int64Column("reviewer_id")
 	t.StringColumn("title").NotNull()
@@ -53,7 +53,7 @@ type sampleInvoice struct{}
 
 func (sampleInvoice) Migrate(t *mkit.TableBuilder) {
 	t.TableName("invoices")
-	t.Int64Column("id").PrimaryKey().AutoIncrement()
+	t.Int64Column("id").PrimaryKey().AutoIncrement(false)
 	t.Int64Column("job_id").NotNull().References("jobs", "id").OnDelete(mkit.Restrict)
 }
 
@@ -187,7 +187,7 @@ func TestCollect_ForeignKeysAndTopologicalOrder(t *testing.T) {
 func TestCollect_CompositePrimaryKeyAndSelfReference(t *testing.T) {
 	category := migratorFunc(func(t *mkit.TableBuilder) {
 		t.TableName("categories")
-		t.Int64Column("id").PrimaryKey().AutoIncrement()
+		t.Int64Column("id").PrimaryKey().AutoIncrement(false)
 		t.Int64Column("parent_id").References("categories", "id").OnDelete(mkit.SetNull)
 		t.StringColumn("name").NotNull()
 	})
@@ -319,7 +319,7 @@ func TestCollect_ValidationErrors(t *testing.T) {
 			name: "AutoIncrement on string column",
 			models: []mkit.Migrator{migratorFunc(func(t *mkit.TableBuilder) {
 				t.TableName("users")
-				t.StringColumn("id").AutoIncrement()
+				t.StringColumn("id").AutoIncrement(false)
 			})},
 			wantMsg: "AutoIncrement is only valid on int or int64 columns",
 		},
@@ -510,8 +510,8 @@ func TestNilReceivers(t *testing.T) {
 func TestCollect_GeneratedColumns(t *testing.T) {
 	model := migratorFunc(func(t *mkit.TableBuilder) {
 		t.TableName("order_items")
-		t.Int64Column("id").PrimaryKey().GeneratedIdentity(true)
-		t.IntColumn("seq").GeneratedIdentity(false)
+		t.Int64Column("id").PrimaryKey().AutoIncrement(true)
+		t.IntColumn("seq").AutoIncrement(false)
 		t.DecimalColumn("unit_price", 10, 2).NotNull()
 		t.IntColumn("quantity").NotNull()
 		t.DecimalColumn("line_total", 12, 2).GeneratedStored(" unit_price * quantity ").NotNull().Index()
@@ -525,12 +525,12 @@ func TestCollect_GeneratedColumns(t *testing.T) {
 	tbl := schema.Table("order_items")
 
 	idCol := tbl.Column("id")
-	if idCol.Generated == nil || idCol.Generated.Kind != mkit.GeneratedIdentityAlways || idCol.Generated.Expr != "" {
-		t.Fatalf("id.Generated = %+v, want identity_always", idCol.Generated)
+	if !idCol.AutoIncrement || !idCol.AutoIncrementStrict || idCol.Generated != nil {
+		t.Fatalf("id = %+v, want AutoIncrement=true AutoIncrementStrict=true Generated=nil", idCol)
 	}
 	seqCol := tbl.Column("seq")
-	if seqCol.Generated == nil || seqCol.Generated.Kind != mkit.GeneratedIdentityDefault || seqCol.Generated.Expr != "" {
-		t.Fatalf("seq.Generated = %+v, want identity_default", seqCol.Generated)
+	if !seqCol.AutoIncrement || seqCol.AutoIncrementStrict || seqCol.Generated != nil {
+		t.Fatalf("seq = %+v, want AutoIncrement=true AutoIncrementStrict=false Generated=nil", seqCol)
 	}
 	totalCol := tbl.Column("line_total")
 	if totalCol.Generated == nil || totalCol.Generated.Kind != mkit.GeneratedStored || totalCol.Generated.Expr != "unit_price * quantity" {
@@ -563,12 +563,12 @@ func TestCollect_GeneratedColumns(t *testing.T) {
 			wantMsg: "requires a non-empty expression",
 		},
 		{
-			name: "GeneratedIdentity on string column",
+			name: "AutoIncrement(true) on string column",
 			fn: func(t *mkit.TableBuilder) {
 				t.TableName("bad")
-				t.StringColumn("id").GeneratedIdentity(true)
+				t.StringColumn("id").AutoIncrement(true)
 			},
-			wantMsg: "GeneratedIdentity is only valid on int or int64 columns",
+			wantMsg: "AutoIncrement is only valid on int or int64 columns",
 		},
 		{
 			name: "duplicate generated declaration",
@@ -579,10 +579,10 @@ func TestCollect_GeneratedColumns(t *testing.T) {
 			wantMsg: "duplicate generated column declaration",
 		},
 		{
-			name: "AutoIncrement combined with GeneratedIdentity",
+			name: "AutoIncrement combined with GeneratedStored",
 			fn: func(t *mkit.TableBuilder) {
 				t.TableName("bad")
-				t.Int64Column("id").AutoIncrement().GeneratedIdentity(true)
+				t.Int64Column("id").AutoIncrement(false).GeneratedStored("1 + 1")
 			},
 			wantMsg: "cannot combine AutoIncrement with Generated",
 		},
@@ -595,12 +595,12 @@ func TestCollect_GeneratedColumns(t *testing.T) {
 			wantMsg: "cannot combine Generated with Default",
 		},
 		{
-			name: "Default combined with GeneratedIdentity",
+			name: "Default combined with AutoIncrement(true)",
 			fn: func(t *mkit.TableBuilder) {
 				t.TableName("bad")
-				t.Int64Column("id").Default("1").GeneratedIdentity(true)
+				t.Int64Column("id").Default("1").AutoIncrement(true)
 			},
-			wantMsg: "cannot combine Generated with Default",
+			wantMsg: "cannot combine AutoIncrement with Default",
 		},
 	}
 
