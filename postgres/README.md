@@ -38,10 +38,7 @@ func main() {
 		log.Fatal(err)
 	}
 
-	runner, err := mkit.NewRunner(mkit.RunnerConfig{
-		Provider: provider,
-		FS:       os.DirFS("./migrations"),
-	})
+	runner, err := mkit.NewRunner(provider, "./migrations")
 	if err != nil {
 		log.Fatal(err)
 	}

@@ -194,10 +194,7 @@ func main() {
 	}
 	defer func() { _ = closeFn() }()
 
-	runner, err := mkit.NewRunner(mkit.RunnerConfig{
-		Provider: provider,
-		FS:       os.DirFS({{ printf "%q" .MigrationsDir }}),
-	})
+	runner, err := mkit.NewRunner(provider, {{ printf "%q" .MigrationsDir }})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "mkit: %v\n", err)
 		os.Exit(1)
@@ -322,11 +319,7 @@ func main() {
 {{- end }}
 	}
 
-	runner, err := mkit.NewRunner(mkit.RunnerConfig{
-		Provider: provider,
-		FS:       migFS,
-		Models:   models,
-	})
+	runner, err := mkit.NewRunnerFS(provider, migFS, models...)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "mkit check: %v\n", err)
 		os.Exit(1)

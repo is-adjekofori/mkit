@@ -33,11 +33,7 @@ func TestRunner_CheckSync_AndRegisterModes(t *testing.T) {
 	}
 
 	// 1. Fresh provider: read-only CheckDBSync and CheckSync detect pending migrations without writes.
-	freshRunner, err := mkit.NewRunner(mkit.RunnerConfig{
-		Provider: prov,
-		FS:       os.DirFS(dir),
-		Models:   []mkit.Migrator{userModel, jobModel},
-	})
+	freshRunner, err := mkit.NewRunner(prov, dir, userModel, jobModel)
 	if err != nil {
 		t.Fatalf("NewRunner(fresh): %v", err)
 	}
@@ -52,10 +48,7 @@ func TestRunner_CheckSync_AndRegisterModes(t *testing.T) {
 	}
 
 	// 2. Zero models registered: CheckSync fails loudly with ErrInvalidSchema.
-	runnerNoModels, err := mkit.NewRunner(mkit.RunnerConfig{
-		Provider: prov,
-		FS:       os.DirFS(dir),
-	})
+	runnerNoModels, err := mkit.NewRunner(prov, dir)
 	if err != nil {
 		t.Fatalf("NewRunner: %v", err)
 	}
@@ -71,14 +64,10 @@ func TestRunner_CheckSync_AndRegisterModes(t *testing.T) {
 		t.Fatalf("expected nil CheckDBSync after Up, got %v", err)
 	}
 
-	// 3. Registering via RunnerConfig.Models + chained Register(...) both combine cleanly.
-	runner, err := mkit.NewRunner(mkit.RunnerConfig{
-		Provider: prov,
-		FS:       os.DirFS(dir),
-		Models:   []mkit.Migrator{userModel},
-	})
+	// 3. Registering via NewRunnerFS variadic models + chained Register(...) both combine cleanly.
+	runner, err := mkit.NewRunnerFS(prov, os.DirFS(dir), userModel)
 	if err != nil {
-		t.Fatalf("NewRunner: %v", err)
+		t.Fatalf("NewRunnerFS: %v", err)
 	}
 	runner.Register(jobModel)
 
@@ -124,11 +113,7 @@ func TestRunner_CheckSync_CombinedPendingAndModelDrift(t *testing.T) {
 	}
 
 	// Apply ONLY 0001 so 0002 is pending, while registering v3Drifted so models ALSO drifted.
-	runner, err := mkit.NewRunner(mkit.RunnerConfig{
-		Provider: prov,
-		FS:       os.DirFS(dir),
-		Models:   []mkit.Migrator{v3Drifted},
-	})
+	runner, err := mkit.NewRunner(prov, dir, v3Drifted)
 	if err != nil {
 		t.Fatalf("NewRunner: %v", err)
 	}
@@ -203,11 +188,7 @@ func TestRunner_CheckSync_ChecksumMissingAndOutOfOrder(t *testing.T) {
 		t.Fatalf("Generate v2: %v", err)
 	}
 
-	runner, err := mkit.NewRunner(mkit.RunnerConfig{
-		Provider: prov,
-		FS:       os.DirFS(dir),
-		Models:   []mkit.Migrator{v2},
-	})
+	runner, err := mkit.NewRunner(prov, dir, v2)
 	if err != nil {
 		t.Fatalf("NewRunner: %v", err)
 	}

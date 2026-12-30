@@ -5,24 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"slices"
+	"strings"
 	"time"
 )
-
-// RunnerConfig configures a [Runner] that applies, rolls back, inspects, and
-// verifies YAML changelogs against a [Provider].
-type RunnerConfig struct {
-	// Provider executes migrations and persists applied migration records
-	// against the target database engine (required; for example,
-	// postgres.NewProvider(db) from github.com/is-adjekofori/gokit/mkit/postgres).
-	Provider Provider
-	// FS provides the numbered YAML changelog files (for example, os.DirFS or an embed.FS).
-	FS fs.FS
-	// Models is an optional initial list of domain models implementing [Migrator]
-	// used by [Runner.CheckSync]. Additional models may be registered later via
-	// [Runner.Register].
-	Models []Migrator
-}
 
 // MigrationState describes the status of a migration reported by [Runner.Status].
 type MigrationState string
@@ -59,18 +46,36 @@ type Runner struct {
 	models   []Migrator
 }
 
-// NewRunner validates cfg and returns a ready-to-use [Runner].
-func NewRunner(cfg RunnerConfig) (*Runner, error) {
-	if cfg.Provider == nil {
+// NewRunner constructs a [Runner] backed by provider and the YAML changelog
+// directory at dir (defaulting to [DefaultMigrationsDir] when dir is empty).
+// Optional models may be supplied for [Runner.CheckSync] or added later via
+// [Runner.Register].
+//
+// For embedded or custom filesystems (such as //go:embed or [fstest.MapFS]),
+// use [NewRunnerFS].
+func NewRunner(provider Provider, dir string, models ...Migrator) (*Runner, error) {
+	dir = strings.TrimSpace(dir)
+	if dir == "" {
+		dir = DefaultMigrationsDir
+	}
+	return NewRunnerFS(provider, os.DirFS(dir), models...)
+}
+
+// NewRunnerFS constructs a [Runner] backed by provider and an [io/fs.FS]
+// containing numbered YAML changelog files (for example, an //go:embed FS or
+// [os.DirFS]). Optional models may be supplied for [Runner.CheckSync] or added
+// later via [Runner.Register].
+func NewRunnerFS(provider Provider, fsys fs.FS, models ...Migrator) (*Runner, error) {
+	if provider == nil {
 		return nil, errors.New("mkit: nil provider (pass an explicit Provider such as postgres.NewProvider(db))")
 	}
-	if cfg.FS == nil {
+	if fsys == nil {
 		return nil, errors.New("mkit: nil changelog filesystem")
 	}
 	return &Runner{
-		provider: cfg.Provider,
-		fsys:     cfg.FS,
-		models:   slices.Clone(cfg.Models),
+		provider: provider,
+		fsys:     fsys,
+		models:   slices.Clone(models),
 	}, nil
 }
 

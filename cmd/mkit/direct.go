@@ -172,10 +172,7 @@ func runDirectDB(opts directDBOptions, stdout io.Writer) error {
 	}
 	defer func() { _ = closeFn() }()
 
-	runner, err := mkit.NewRunner(mkit.RunnerConfig{
-		Provider: provider,
-		FS:       migFS,
-	})
+	runner, err := mkit.NewRunnerFS(provider, migFS)
 	if err != nil {
 		return err
 	}
@@ -265,10 +262,7 @@ func runDirectCheckDB(workDir string, disc *DiscoverResult, opts directDBOptions
 	}
 	defer func() { _ = closeFn() }()
 
-	runner, err := mkit.NewRunner(mkit.RunnerConfig{
-		Provider: provider,
-		FS:       migFS,
-	})
+	runner, err := mkit.NewRunnerFS(provider, migFS)
 	if err != nil {
 		return err
 	}

@@ -142,11 +142,18 @@ func (p *memProvider) ApplyDown(_ context.Context, cl *mkit.Changelog, prev *mki
 }
 
 func TestNewRunner_Validation(t *testing.T) {
-	if _, err := mkit.NewRunner(mkit.RunnerConfig{FS: fstest.MapFS{}}); err == nil {
-		t.Fatal("expected error for nil Provider")
+	if _, err := mkit.NewRunner(nil, "./migrations"); err == nil {
+		t.Fatal("expected error for nil Provider in NewRunner")
 	}
-	if _, err := mkit.NewRunner(mkit.RunnerConfig{Provider: newMemProvider()}); err == nil {
-		t.Fatal("expected error for nil FS")
+	if _, err := mkit.NewRunnerFS(nil, fstest.MapFS{}); err == nil {
+		t.Fatal("expected error for nil Provider in NewRunnerFS")
+	}
+	if _, err := mkit.NewRunnerFS(newMemProvider(), nil); err == nil {
+		t.Fatal("expected error for nil FS in NewRunnerFS")
+	}
+	// Empty dir defaults to mkit.DefaultMigrationsDir without error.
+	if _, err := mkit.NewRunner(newMemProvider(), ""); err != nil {
+		t.Fatalf("NewRunner with empty dir = %v, want nil", err)
 	}
 }
 
@@ -187,10 +194,7 @@ func TestRunner_UpDownStatusPreviewAndChecksumGuard(t *testing.T) {
 		t.Fatalf("Generate v3: %v", err)
 	}
 
-	runner, err := mkit.NewRunner(mkit.RunnerConfig{
-		Provider: prov,
-		FS:       os.DirFS(dir),
-	})
+	runner, err := mkit.NewRunner(prov, dir)
 	if err != nil {
 		t.Fatalf("NewRunner: %v", err)
 	}
@@ -289,10 +293,7 @@ func TestRunner_LazyWriteReadOnlyAndErrorPropagation(t *testing.T) {
 	prov := newMemProvider()
 	dir := t.TempDir()
 
-	runner, err := mkit.NewRunner(mkit.RunnerConfig{
-		Provider: prov,
-		FS:       os.DirFS(dir),
-	})
+	runner, err := mkit.NewRunner(prov, dir)
 	if err != nil {
 		t.Fatalf("NewRunner: %v", err)
 	}

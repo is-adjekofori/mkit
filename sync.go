@@ -112,7 +112,7 @@ func (r *Runner) CheckDBSync(ctx context.Context) error {
 //  2. YAML changelogs vs. registered Go [Migrator] models (no ungenerated model
 //     edits or hand-edited changelog divergence).
 //
-// At least one model must be registered via [RunnerConfig.Models] or
+// At least one model must be registered via [NewRunner] / [NewRunnerFS] or
 // [Runner.Register]; otherwise CheckSync returns [ErrInvalidSchema] rather than
 // silently skipping model verification (use [Runner.CheckDBSync] to check only
 // the database against changelogs).
@@ -123,7 +123,7 @@ func (r *Runner) CheckDBSync(ctx context.Context) error {
 // malformed YAML, invalid [Migrator] definitions) are returned directly.
 func (r *Runner) CheckSync(ctx context.Context) error {
 	if len(r.models) == 0 {
-		return fmt.Errorf("%w: no models registered on Runner (pass Models in RunnerConfig, call Runner.Register, or use CheckDBSync to verify database migrations only)", ErrInvalidSchema)
+		return fmt.Errorf("%w: no models registered on Runner (pass models to NewRunner/NewRunnerFS, call Runner.Register, or use CheckDBSync to verify database migrations only)", ErrInvalidSchema)
 	}
 
 	files, syncErr, err := r.inspectDBSync(ctx)

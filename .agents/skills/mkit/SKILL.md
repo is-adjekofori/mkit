@@ -129,7 +129,7 @@ Use `type: raw_sql` for data backfills, RLS policies, extensions, views, trigger
 
 ### 5. Embedding Migrations & Drift Tests in Go Code
 
-- Embed `migrations/*.yml` with `//go:embed`, open a `*sql.DB`, wrap it with `postgres.NewProvider(db)`, and pass both to `mkit.NewRunner(mkit.RunnerConfig{Provider: provider, FS: migFS, Models: ...})`.
+- Open a `*sql.DB`, wrap it with `postgres.NewProvider(db)`, and construct a runner with `mkit.NewRunner(provider, "./migrations", models...)` (for a folder on disk; `""` defaults to `"./migrations"`) or embed `migrations/*.yml` with `//go:embed` and call `mkit.NewRunnerFS(provider, migFS, models...)`.
 - Call `runner.Up(ctx)` to apply pending migrations and `runner.CheckSync(ctx)` at startup to verify DB ↔ changelogs ↔ models.
 - Add an offline `go test` drift guard using `mkit.CheckDriftDir(dir, models...)` (no DB required).
 

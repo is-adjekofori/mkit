@@ -91,17 +91,16 @@ Index names must be unique across the entire schema.
 ### Live Execution & Sync Verification (`*mkit.Runner`)
 
 ```go
+provider, err := postgres.NewProvider(db) // db is any *sql.DB (pgx/v5/stdlib, lib/pq, etc.)
+
+// Folder on disk ("" defaults to "./migrations"):
+runner, err := mkit.NewRunner(provider, "./migrations", models.User{}, models.Post{})
+
+// Or embedded //go:embed filesystem:
 //go:embed migrations/*.yml
 var migrationsFS embed.FS
-
-provider, err := postgres.NewProvider(db) // db is any *sql.DB (pgx/v5/stdlib, lib/pq, etc.)
 migFS, err := fs.Sub(migrationsFS, "migrations")
-
-runner, err := mkit.NewRunner(mkit.RunnerConfig{
-	Provider: provider,
-	FS:       migFS,
-	Models:   []mkit.Migrator{models.User{}, models.Post{}},
-})
+runner, err := mkit.NewRunnerFS(provider, migFS, models.User{}, models.Post{})
 // Optional chaining: runner.Register(models.Comment{})
 
 applied, err := runner.Up(ctx)       // apply all pending migrations

@@ -522,20 +522,13 @@ func main() {
 		log.Fatal(err)
 	}
 
-	// 2. Point Runner at the embedded migrations directory.
+	// 2. Point Runner at the embedded migrations directory (or use mkit.NewRunner(provider, "./migrations", ...) for a folder on disk).
 	migFS, err := fs.Sub(migrationsFS, "migrations")
 	if err != nil {
 		log.Fatal(err)
 	}
 
-	runner, err := mkit.NewRunner(mkit.RunnerConfig{
-		Provider: provider,
-		FS:       migFS,
-		Models: []mkit.Migrator{
-			models.User{},
-			models.Post{},
-		},
-	})
+	runner, err := mkit.NewRunnerFS(provider, migFS, models.User{}, models.Post{})
 	if err != nil {
 		log.Fatal(err)
 	}

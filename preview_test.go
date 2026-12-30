@@ -66,10 +66,7 @@ func TestPreview_OfflineUpAndDownAndErrors(t *testing.T) {
 
 	// Runner.Preview is completely offline: succeeds even when LoadApplied would fail!
 	prov.loadErr = errors.New("database unreachable")
-	runner, err := mkit.NewRunner(mkit.RunnerConfig{
-		Provider: prov,
-		FS:       os.DirFS(dir),
-	})
+	runner, err := mkit.NewRunner(prov, dir)
 	if err != nil {
 		t.Fatalf("NewRunner: %v", err)
 	}

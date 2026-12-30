@@ -16,10 +16,7 @@
 //	if err != nil {
 //		return err
 //	}
-//	runner, err := mkit.NewRunner(mkit.RunnerConfig{
-//		Provider: provider,
-//		FS:       migFS,
-//	})
+//	runner, err := mkit.NewRunner(provider, "./migrations")
 package postgres
 
 import (
