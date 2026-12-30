@@ -11,7 +11,7 @@ import (
 	"testing"
 	"testing/fstest"
 
-	"github.com/is-adjekofori/gokit/mkit"
+	"github.com/is-adjekofori/mkit"
 )
 
 // memProvider is a pure in-memory mkit.Provider with zero SQL/database/sql

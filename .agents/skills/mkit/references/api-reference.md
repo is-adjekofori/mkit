@@ -1,8 +1,8 @@
 # `mkit` Go API Reference
 
 Import paths:
-- Core (zero `database/sql` dependency): `github.com/is-adjekofori/gokit/mkit`
-- PostgreSQL dialect & provider: `github.com/is-adjekofori/gokit/mkit/postgres`
+- Core (zero `database/sql` dependency): `github.com/is-adjekofori/mkit`
+- PostgreSQL dialect & provider: `github.com/is-adjekofori/mkit/postgres`
 
 ---
 

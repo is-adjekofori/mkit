@@ -16,7 +16,7 @@ import (
 	"strings"
 )
 
-const mkitImportPath = "github.com/is-adjekofori/gokit/mkit"
+const mkitImportPath = "github.com/is-adjekofori/mkit"
 
 // DiscoveredModel identifies an exported struct type implementing mkit.Migrator.
 type DiscoveredModel struct {

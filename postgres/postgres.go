@@ -8,8 +8,8 @@
 // construct a live provider with [NewProvider]:
 //
 //	import (
-//		"github.com/is-adjekofori/gokit/mkit"
-//		"github.com/is-adjekofori/gokit/mkit/postgres"
+//		"github.com/is-adjekofori/mkit"
+//		"github.com/is-adjekofori/mkit/postgres"
 //	)
 //
 //	provider, err := postgres.NewProvider(db)
@@ -24,7 +24,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/is-adjekofori/gokit/mkit"
+	"github.com/is-adjekofori/mkit"
 )
 
 type dialect struct{}

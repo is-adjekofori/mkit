@@ -10,7 +10,7 @@ import (
 // each supported database engine.
 //
 // Vendor implementations live in dedicated subpackages (for example,
-// github.com/is-adjekofori/gokit/mkit/postgres) and translate vendor-neutral
+// github.com/is-adjekofori/mkit/postgres) and translate vendor-neutral
 // [Changelog] operations into upward statements while inferring downward
 // (rollback) statements from the prior schema state.
 //

@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/is-adjekofori/gokit/mkit"
+	"github.com/is-adjekofori/mkit"
 	_ "github.com/mattn/go-sqlite3"
 )
 
@@ -38,21 +38,21 @@ func setupSampleProject(t *testing.T) string {
 	projDir := t.TempDir()
 	goMod := "module example.com/sampleapp\n\n" + goDirective + "\n\n" +
 		"require (\n" +
-		"\tgithub.com/is-adjekofori/gokit v0.0.0\n" +
+		"\tgithub.com/is-adjekofori/mkit v0.0.0\n" +
 		"\tgithub.com/mattn/go-sqlite3 v1.14.53\n" +
 		")\n\n" +
 		"require gopkg.in/yaml.v3 v3.0.1 // indirect\n\n" +
-		"replace github.com/is-adjekofori/gokit => " + repoRoot + "\n"
+		"replace github.com/is-adjekofori/mkit => " + repoRoot + "\n"
 	if err := os.WriteFile(filepath.Join(projDir, "go.mod"), []byte(goMod), 0o644); err != nil {
 		t.Fatalf("write go.mod: %v", err)
 	}
 
-	// Copy go.sum from gokit so transitive dependencies resolve offline.
-	gokitSum, err := os.ReadFile(filepath.Join(repoRoot, "go.sum"))
+	// Copy go.sum from mkit so transitive dependencies resolve offline.
+	mkitSum, err := os.ReadFile(filepath.Join(repoRoot, "go.sum"))
 	if err != nil {
-		t.Fatalf("read gokit go.sum: %v", err)
+		t.Fatalf("read mkit go.sum: %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(projDir, "go.sum"), gokitSum, 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(projDir, "go.sum"), mkitSum, 0o644); err != nil {
 		t.Fatalf("write go.sum: %v", err)
 	}
 
@@ -63,7 +63,7 @@ func setupSampleProject(t *testing.T) string {
 
 	userSrc := `package domain
 
-import mig "github.com/is-adjekofori/gokit/mkit"
+import mig "github.com/is-adjekofori/mkit"
 
 type User struct {
 	ID    int64
@@ -88,7 +88,7 @@ func (unexportedModel) Migrate(t *mig.TableBuilder) {
 `
 	jobSrc := `package domain
 
-import "github.com/is-adjekofori/gokit/mkit"
+import "github.com/is-adjekofori/mkit"
 
 type Job struct {
 	ID       int64
@@ -125,7 +125,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/is-adjekofori/gokit/mkit"
+	"github.com/is-adjekofori/mkit"
 	_ "github.com/mattn/go-sqlite3"
 )
 
@@ -393,7 +393,7 @@ func TestCLI_EndToEndWorkflowWithDSNInferenceAndDBCommands(t *testing.T) {
 	// 5. Modify User model: rename bio -> about and add phone; interactive prompt selects [1] "about".
 	userV2Src := `package domain
 
-import mig "github.com/is-adjekofori/gokit/mkit"
+import mig "github.com/is-adjekofori/mkit"
 
 type User struct {
 	ID    int64

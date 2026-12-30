@@ -9,7 +9,7 @@ import (
 	"testing/fstest"
 	"time"
 
-	"github.com/is-adjekofori/gokit/mkit"
+	"github.com/is-adjekofori/mkit"
 )
 
 func TestStore_MarshalUnmarshalRoundTripAndStrictFields(t *testing.T) {

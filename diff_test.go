@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/is-adjekofori/gokit/mkit"
+	"github.com/is-adjekofori/mkit"
 )
 
 type renameCall struct {

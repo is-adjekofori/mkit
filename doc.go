@@ -27,7 +27,7 @@
 //   - [Dialect] renders upward and inferred downward statements offline (see
 //     [Preview] and [PreviewDir]); [Provider] embeds [Dialect] and owns live
 //     database execution and applied-migration persistence (for example,
-//     github.com/is-adjekofori/gokit/mkit/postgres).
+//     github.com/is-adjekofori/mkit/postgres).
 //   - [Runner] applies ([Runner.Up], [Runner.UpN]), rolls back ([Runner.Down]),
 //     inspects ([Runner.Status]), previews ([Runner.Preview]), and verifies
 //     database and model synchronization ([Runner.CheckSync], [Runner.CheckDBSync]).

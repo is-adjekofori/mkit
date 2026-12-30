@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/is-adjekofori/gokit/mkit"
-	"github.com/is-adjekofori/gokit/mkit/postgres"
+	"github.com/is-adjekofori/mkit"
+	"github.com/is-adjekofori/mkit/postgres"
 )
 
 type migratorFunc func(t *mkit.TableBuilder)

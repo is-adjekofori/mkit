@@ -8,7 +8,7 @@ Importing this package automatically registers the `"postgres"` dialect (and `"p
 
 ## Usage
 
-`mkit/postgres` depends only on the Go standard library's `database/sql` — it is completely driver-agnostic and works with any PostgreSQL driver (`pgx/v5/stdlib`, `lib/pq`, or `dkit.Open`).
+`mkit/postgres` depends only on the Go standard library's `database/sql` — it is completely driver-agnostic and works with any PostgreSQL driver (`pgx/v5/stdlib`, `lib/pq`, etc.).
 
 ### Live Provider (`Runner`)
 
@@ -21,8 +21,8 @@ import (
 	"log"
 	"os"
 
-	"github.com/is-adjekofori/gokit/mkit"
-	"github.com/is-adjekofori/gokit/mkit/postgres"
+	"github.com/is-adjekofori/mkit"
+	"github.com/is-adjekofori/mkit/postgres"
 	_ "github.com/jackc/pgx/v5/stdlib"
 )
 

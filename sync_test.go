@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/is-adjekofori/gokit/mkit"
+	"github.com/is-adjekofori/mkit"
 )
 
 func TestRunner_CheckSync_AndRegisterModes(t *testing.T) {

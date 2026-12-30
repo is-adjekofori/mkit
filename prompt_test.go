@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/is-adjekofori/gokit/mkit"
+	"github.com/is-adjekofori/mkit"
 )
 
 func TestPromptResolver_ChoicesValidationAndEOF(t *testing.T) {

@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/is-adjekofori/gokit/mkit"
+	"github.com/is-adjekofori/mkit"
 	"gopkg.in/yaml.v3"
 )
 
@@ -94,7 +94,7 @@ func writeConfigFile(workDir, cfgPath string, cfg *Config, force bool) (string, 
 	}
 
 	var buf bytes.Buffer
-	buf.WriteString("# mkit configuration — https://github.com/is-adjekofori/gokit\n")
+	buf.WriteString("# mkit configuration — https://github.com/is-adjekofori/mkit\n")
 	enc := yaml.NewEncoder(&buf)
 	enc.SetIndent(2)
 	if err := enc.Encode(cfg); err != nil {

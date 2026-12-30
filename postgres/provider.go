@@ -8,14 +8,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/is-adjekofori/gokit/mkit"
+	"github.com/is-adjekofori/mkit"
 )
 
 const migrationsTable = "mkit_migrations"
 
 // Provider implements [mkit.Provider] for PostgreSQL over any standard-library
-// [*sql.DB] connection pool (for example, opened via pgx/v5/stdlib, lib/pq, or
-// dkit.Open).
+// [*sql.DB] connection pool (for example, opened via pgx/v5/stdlib or lib/pq).
 //
 // Provider embeds the PostgreSQL [mkit.Dialect], keeps applied migration
 // history in an internal "mkit_migrations" table, runs read-only checks without

@@ -1,5 +1,10 @@
 # mkit (Migration Kit)
 
+[![Go Reference](https://pkg.go.dev/badge/github.com/is-adjekofori/mkit.svg)](https://pkg.go.dev/github.com/is-adjekofori/mkit)
+[![CI](https://github.com/is-adjekofori/mkit/actions/workflows/ci.yml/badge.svg)](https://github.com/is-adjekofori/mkit/actions/workflows/ci.yml)
+[![Go Version](https://img.shields.io/github/go-mod/go-version/is-adjekofori/mkit)](go.mod)
+[![License](https://img.shields.io/github/license/is-adjekofori/mkit)](LICENSE)
+
 `mkit` is a declarative, vendor-agnostic SQL schema and migration toolkit for Go domain models.
 
 Instead of hand-writing imperative migration scripts or maintaining a full ORM, each domain model describes only its **current** database table state in Go. `mkit` diffs your models against versioned, human-editable YAML changelogs, prompts interactively to disambiguate renames from drops, and renders/applies vendor SQL on the fly.
@@ -15,24 +20,24 @@ Instead of hand-writing imperative migration scripts or maintaining a full ORM, 
 
 | Package                                                      | Responsibility                                                                                                                                                             |
 | ------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `github.com/is-adjekofori/gokit/mkit`                        | Core schema builder, diff/replay engine, YAML store, drift detection, `Runner`, `Dialect`, and `Provider` contracts. Contains **zero** SQL or `database/sql` dependencies. |
-| [`github.com/is-adjekofori/gokit/mkit/postgres`](./postgres) | PostgreSQL `Dialect` (offline SQL renderer) and SQL-driver-free `Provider` over standard `*sql.DB`.                                                                        |
-| `github.com/is-adjekofori/gokit/cmd/mkit`                    | Developer CLI with built-in PostgreSQL execution (via bundled pure-Go `pgx/v5/stdlib`) and optional custom `--provider-import` support.                                    |
+| `github.com/is-adjekofori/mkit`                        | Core schema builder, diff/replay engine, YAML store, drift detection, `Runner`, `Dialect`, and `Provider` contracts. Contains **zero** SQL or `database/sql` dependencies. |
+| [`github.com/is-adjekofori/mkit/postgres`](./postgres) | PostgreSQL `Dialect` (offline SQL renderer) and SQL-driver-free `Provider` over standard `*sql.DB`.                                                                        |
+| `github.com/is-adjekofori/mkit/cmd/mkit`                    | Developer CLI with built-in PostgreSQL execution (via bundled pure-Go `pgx/v5/stdlib`) and optional custom `--provider-import` support.                                    |
 
 ---
 
 ## Installation
 
-Add `gokit` to your Go module:
+Add `mkit` to your Go module:
 
 ```bash
-go get github.com/is-adjekofori/gokit
+go get github.com/is-adjekofori/mkit
 ```
 
 Install the `mkit` CLI:
 
 ```bash
-go install github.com/is-adjekofori/gokit/cmd/mkit@latest
+go install github.com/is-adjekofori/mkit/cmd/mkit@latest
 ```
 
 ---
@@ -50,7 +55,7 @@ mkit init --pkg ./internal/models --dsn-env DATABASE_URL
 This creates `./migrations` and a starter `mkit.config.yml`:
 
 ```yaml
-# mkit configuration — https://github.com/is-adjekofori/gokit
+# mkit configuration — https://github.com/is-adjekofori/mkit
 migrations_dir: ./migrations
 numbering: sequential
 packages:
@@ -68,7 +73,7 @@ package models
 import (
 	"time"
 
-	"github.com/is-adjekofori/gokit/mkit"
+	"github.com/is-adjekofori/mkit"
 )
 
 type User struct {
@@ -497,8 +502,8 @@ import (
 	"io/fs"
 	"log"
 
-	"github.com/is-adjekofori/gokit/mkit"
-	"github.com/is-adjekofori/gokit/mkit/postgres"
+	"github.com/is-adjekofori/mkit"
+	"github.com/is-adjekofori/mkit/postgres"
 	_ "github.com/jackc/pgx/v5/stdlib"
 
 	"myapp/internal/models"
@@ -569,7 +574,7 @@ package models_test
 import (
 	"testing"
 
-	"github.com/is-adjekofori/gokit/mkit"
+	"github.com/is-adjekofori/mkit"
 	"myapp/internal/models"
 )
 
@@ -664,10 +669,10 @@ All exported errors can be checked with `errors.Is`:
 
 ## AI Agent Skill
 
-This repository ships a ready-to-use Agent Skill for `mkit` at [`/.agents/skills/mkit/`](../.agents/skills/mkit/SKILL.md) (with workflows, guardrails, and API/CLI references) so AI coding agents know `mkit`'s declarative `Migrator` API, fluent `*IndexBuilder`, generated columns, CLI commands, and migration safety rules out of the box.
+This repository ships a ready-to-use Agent Skill for `mkit` at [`/.agents/skills/mkit/`](./.agents/skills/mkit/SKILL.md) (with workflows, guardrails, and API/CLI references) so AI coding agents know `mkit`'s declarative `Migrator` API, fluent `*IndexBuilder`, generated columns, CLI commands, and migration safety rules out of the box.
 
 Install it into your project or machine with:
 
 ```bash
-npx skills add is-adjekofori/gokit
+npx skills add is-adjekofori/mkit
 ```

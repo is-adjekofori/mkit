@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/is-adjekofori/gokit/mkit"
+	"github.com/is-adjekofori/mkit"
 )
 
 // migratorFunc adapts a plain function to mkit.Migrator for concise table-driven tests.

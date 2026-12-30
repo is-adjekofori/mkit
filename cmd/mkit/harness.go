@@ -77,7 +77,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/is-adjekofori/gokit/mkit"
+	"github.com/is-adjekofori/mkit"
 {{- range .Imports }}
 	{{ .Alias }} {{ printf "%q" .Path }}
 {{- end }}
@@ -174,7 +174,7 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"github.com/is-adjekofori/gokit/mkit"
+	"github.com/is-adjekofori/mkit"
 	_ {{ printf "%q" .ProviderImport }}
 )
 
@@ -266,7 +266,7 @@ import (
 	"os"
 	"time"
 
-	"github.com/is-adjekofori/gokit/mkit"
+	"github.com/is-adjekofori/mkit"
 	_ {{ printf "%q" .ProviderImport }}
 {{- range .Imports }}
 	{{ .Alias }} {{ printf "%q" .Path }}

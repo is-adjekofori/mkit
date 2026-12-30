@@ -1,7 +1,7 @@
 ---
 name: mkit
 description: >-
-  Use when declaring or evolving SQL schemas with github.com/is-adjekofori/gokit/mkit,
+  Use when declaring or evolving SQL schemas with github.com/is-adjekofori/mkit,
   implementing mkit.Migrator models, generating/previewing/applying/rolling back
   YAML migration changelogs with the mkit CLI, checking schema drift, or wiring
   mkit.Runner with mkit/postgres in a Go application.
@@ -9,7 +9,7 @@ description: >-
 
 # `mkit` — Declarative Go Schema & Migration Workflow
 
-`mkit` is a declarative, vendor-agnostic migration toolkit (`github.com/is-adjekofori/gokit/mkit`) with a PostgreSQL provider (`mkit/postgres`) and CLI (`cmd/mkit`).
+`mkit` is a declarative, vendor-agnostic migration toolkit (`github.com/is-adjekofori/mkit`) with a PostgreSQL provider (`mkit/postgres`) and CLI (`cmd/mkit`).
 
 ## Core Rules
 
@@ -26,7 +26,7 @@ Models discovered by the CLI must be **exported structs** in an importable **non
 ```go
 package models
 
-import "github.com/is-adjekofori/gokit/mkit"
+import "github.com/is-adjekofori/mkit"
 
 type Post struct{}
 
@@ -72,7 +72,7 @@ For the full list of column types, modifiers, `*IndexBuilder` methods, `Runner` 
 
 ### 1. First-Time Project Setup
 
-1. Install the CLI if missing: `go install github.com/is-adjekofori/gokit/cmd/mkit@latest`.
+1. Install the CLI if missing: `go install github.com/is-adjekofori/mkit/cmd/mkit@latest`.
 2. Initialize config and migrations folder:
    ```bash
    mkit init --pkg ./internal/models --dsn-env DATABASE_URL --dialect postgres

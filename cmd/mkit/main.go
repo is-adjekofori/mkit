@@ -13,7 +13,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/is-adjekofori/gokit/mkit"
+	"github.com/is-adjekofori/mkit"
 )
 
 func main() {
@@ -73,7 +73,7 @@ func run(args []string, workDir string, stdin io.Reader, stdout, stderr io.Write
 }
 
 func printUsage(w io.Writer) {
-	fmt.Fprint(w, `mkit — declarative YAML migration CLI for gokit
+	fmt.Fprint(w, `mkit — declarative YAML migration CLI for Go
 
 Usage:
   mkit <command> [flags] [args]

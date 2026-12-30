@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/is-adjekofori/gokit/mkit"
-	"github.com/is-adjekofori/gokit/mkit/postgres"
+	"github.com/is-adjekofori/mkit"
+	"github.com/is-adjekofori/mkit/postgres"
 )
 
 // fakePGState simulates PostgreSQL tracking-table state and transactional

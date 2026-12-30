@@ -13,8 +13,8 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"github.com/is-adjekofori/gokit/mkit"
-	"github.com/is-adjekofori/gokit/mkit/postgres"
+	"github.com/is-adjekofori/mkit"
+	"github.com/is-adjekofori/mkit/postgres"
 	_ "github.com/jackc/pgx/v5/stdlib"
 )
 
