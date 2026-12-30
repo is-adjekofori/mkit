@@ -446,7 +446,7 @@ func registerDBFlags(fs *flag.FlagSet, f *dbFlags) {
 	fs.StringVar(&f.cfgPath, "config", "", "Path to mkit config file (default mkit.config.yml)")
 	fs.StringVar(&f.dir, "dir", "", "Directory containing YAML changelogs (overrides mkit.config.yml)")
 	fs.StringVar(&f.dialect, "dialect", "", "Explicit dialect/provider name (overrides DSN inference and mkit.config.yml)")
-	fs.StringVar(&f.providerImport, "provider-import", "", "Optional Go import path for a custom mkit.Provider package (not needed for built-in postgres)")
+	fs.StringVar(&f.providerImport, "provider-import", "", "Optional Go import path for a custom mkit.Provider package (not needed for built-in postgres, mysql, or sqlite)")
 	fs.StringVar(&f.dsn, "dsn", "", "Database DSN (overrides dsn_env)")
 	fs.StringVar(&f.dsnEnv, "dsn-env", "", "Environment variable holding the database DSN (overrides mkit.config.yml)")
 }

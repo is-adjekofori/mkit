@@ -4,12 +4,13 @@ description: >-
   Use when declaring or evolving SQL schemas with github.com/is-adjekofori/mkit,
   implementing mkit.Migrator models, generating/previewing/applying/rolling back
   YAML migration changelogs with the mkit CLI, checking schema drift, or wiring
-  mkit.Runner with mkit/dialect/postgres or mkit/dialect/mysql in a Go application.
+  mkit.Runner with mkit/dialect/postgres, mkit/dialect/mysql, or
+  mkit/dialect/sqlite in a Go application.
 ---
 
 # `mkit` — Declarative Go Schema & Migration Workflow
 
-`mkit` is a declarative, vendor-agnostic migration toolkit (`github.com/is-adjekofori/mkit`) with built-in PostgreSQL (`dialect/postgres`) and MySQL 8.0+ (`dialect/mysql`) providers and CLI (`cmd/mkit`).
+`mkit` is a declarative, vendor-agnostic migration toolkit (`github.com/is-adjekofori/mkit`) with built-in PostgreSQL (`dialect/postgres`), MySQL 8.0+ (`dialect/mysql`), and SQLite 3.35+ (`dialect/sqlite`) providers and a pure-Go CLI (`cmd/mkit`).
 
 ## Core Rules
 
@@ -115,7 +116,7 @@ Use `type: raw_sql` for data backfills, RLS policies, extensions, views, trigger
 - **Standalone:** run `mkit generate <name> --empty` (skips Go model scanning; generates a `raw_sql` skeleton with `transactional: true`, commented `dialect`, and `up: []`/`down: []`). Fill in at least one statement under `up:` (unfilled `up: []` is rejected by `mkit check` / `mkit up`), set `down:` as needed, and change `transactional: false` only for statements forbidden inside transactions.
 - **Inline:** insert a `type: raw_sql` operation between generated operations before applying (e.g., `add_column` nullable → `raw_sql` `UPDATE` backfill → `alter_column` `not_null: true`).
 - **Rollback (`down`):** `down: [...]` runs those SQL statements; `down: []` is an explicit reversible no-op; omitting `down` marks the migration **irreversible** (`mkit down` fails with `ErrIrreversibleMigration`).
-- **Non-transactional (`transactional: false`):** Vendor-agnostic changelog setting honored by any `Provider` (including `dialect/postgres` and `dialect/mysql`, which run statements outside `BEGIN ... COMMIT` on a single pinned connection).
+- **Non-transactional (`transactional: false`):** Vendor-agnostic changelog setting honored by any `Provider` (including `dialect/postgres`, `dialect/mysql`, and `dialect/sqlite`, which run statements outside `BEGIN ... COMMIT` on a single pinned connection).
 - **Do not** use `raw_sql` to create/alter/drop tables or columns managed by `Migrator` models (`Replay` treats `raw_sql` as a schema no-op).
 
 ### 4. Rolling Back Migrations
@@ -129,11 +130,11 @@ Use `type: raw_sql` for data backfills, RLS policies, extensions, views, trigger
 
 ### 5. Embedding Migrations & Drift Tests in Go Code
 
-- Open a `*sql.DB`, wrap it with `postgres.NewProvider(db)` (`github.com/is-adjekofori/mkit/dialect/postgres`) or `mysql.NewProvider(db)` (`github.com/is-adjekofori/mkit/dialect/mysql`), and construct a runner with `mkit.NewRunner(provider, "./migrations", models...)` (for a folder on disk; `""` defaults to `"./migrations"`) or embed `migrations/*.yml` with `//go:embed` and call `mkit.NewRunnerFS(provider, migFS, models...)`.
+- Open a `*sql.DB`, wrap it with `postgres.NewProvider(db)` (`github.com/is-adjekofori/mkit/dialect/postgres`), `mysql.NewProvider(db)` (`github.com/is-adjekofori/mkit/dialect/mysql`), or `sqlite.NewProvider(db)` (`github.com/is-adjekofori/mkit/dialect/sqlite`), and construct a runner with `mkit.NewRunner(provider, "./migrations", models...)` (for a folder on disk; `""` defaults to `"./migrations"`) or embed `migrations/*.yml` with `//go:embed` and call `mkit.NewRunnerFS(provider, migFS, models...)`.
 - Call `runner.Up(ctx)` to apply pending migrations and `runner.CheckSync(ctx)` at startup to verify DB ↔ changelogs ↔ models.
 - Add an offline `go test` drift guard using `mkit.CheckDriftDir(dir, models...)` (no DB required).
 
-For complete CLI flags, `mkit.config.yml` options, dialect resolution, and PostgreSQL / MySQL dialect behavior, read [references/cli-and-config.md](./references/cli-and-config.md).
+For complete CLI flags, `mkit.config.yml` options, dialect resolution, and PostgreSQL / MySQL / SQLite dialect behavior, read [references/cli-and-config.md](./references/cli-and-config.md).
 
 ## Critical Guardrails & Gotchas
 
@@ -153,6 +154,10 @@ For complete CLI flags, `mkit.config.yml` options, dialect resolution, and Postg
   - PostgreSQL-only index clauses (`Where`, `Include`, `NullsNotDistinct`, `NullsFirst`/`NullsLast`, `OpClass`, `GIN`/`GiST`/`SPGiST`/`BRIN`, and `ASC`/`DESC` on `HASH`) are rejected loudly with `ErrInvalidOperation`.
   - `AutoIncrement(true)` is accepted and renders standard `AUTO_INCREMENT` (MySQL has no strict identity mode).
   - MySQL implicitly commits transactions on DDL statements, so multi-statement DDL migrations are not rolled back atomically by the server on mid-migration failure.
+- **SQLite 3.35+ limits (`dialect/sqlite`):**
+  - `AutoIncrement(strict)` is only valid on a single-column integer primary key (renders inline `INTEGER PRIMARY KEY AUTOINCREMENT`; `strict` is accepted and ignored); composite PKs or non-PK columns with `AutoIncrement` and generated columns in a PK are rejected with `ErrInvalidOperation`.
+  - Unsupported index clauses (`Include`, `NullsNotDistinct`, `NullsFirst`/`NullsLast`, `OpClass`, and `GIN`/`GiST`/`SPGiST`/`Hash`/`BRIN` methods) are rejected loudly with `ErrInvalidOperation` (partial `WHERE`, expression keys, and `ASC`/`DESC` are supported).
+  - Operations SQLite's `ALTER TABLE` cannot apply in place (`ALTER COLUMN`, PK/Unique/Check/FK changes, and restricted column adds/drops) automatically use temporary-table rebuilds; `sqlite.Provider` brackets rebuilds with `PRAGMA foreign_keys = OFF` and `PRAGMA foreign_key_check` on a pinned `*sql.Conn` so child FKs are protected and violations roll back atomically.
 - **No silent default dialect:** `mkit preview` requires `--dialect` or `dialect` in `mkit.config.yml`. DB commands infer dialect from `--dsn`/`dsn_env` if `dialect` is omitted.
 - **No live DB mutations without confirmation:** Never run `mkit up` or `mkit down` against a live database unless the user explicitly asks you to apply or roll back.
 

@@ -4,6 +4,7 @@ Import paths:
 - Core (zero `database/sql` dependency): `github.com/is-adjekofori/mkit`
 - PostgreSQL dialect & provider: `github.com/is-adjekofori/mkit/dialect/postgres`
 - MySQL 8.0+ dialect & provider: `github.com/is-adjekofori/mkit/dialect/mysql`
+- SQLite 3.35+ dialect & provider: `github.com/is-adjekofori/mkit/dialect/sqlite`
 
 ---
 
@@ -11,21 +12,21 @@ Import paths:
 
 All column methods return `*mkit.ColumnBuilder`. Columns are nullable by default.
 
-| Method | Canonical Type | PostgreSQL SQL | MySQL 8.0+ SQL | Validation / Notes |
-| --- | --- | --- | --- | --- |
-| `StringColumn(name)` | `string` | `TEXT` / `VARCHAR(n)` | `TEXT` / `VARCHAR(n)` | Use `.MaxLen(n)` (`n > 0`) for `VARCHAR(n)` (required for MySQL keys/indexes) |
-| `IntColumn(name)` | `int` | `INTEGER` | `INT` | Supports `.AutoIncrement(strict)` |
-| `Int64Column(name)` | `int64` | `BIGINT` | `BIGINT` | Supports `.AutoIncrement(strict)` |
-| `Float64Column(name)` | `float64` | `DOUBLE PRECISION` | `DOUBLE` | |
-| `DecimalColumn(name, p, s)` | `decimal` | `NUMERIC(p, s)` | `DECIMAL(p, s)` | Requires `p > 0`, `0 <= s <= p` |
-| `BoolColumn(name)` | `bool` | `BOOLEAN` | `BOOLEAN` | |
-| `DateTimeColumn(name)` | `datetime` | `TIMESTAMPTZ` | `DATETIME(6)` | Timezone-aware in PG; microsecond precision in MySQL |
-| `DateColumn(name)` | `date` | `DATE` | `DATE` | Calendar date |
-| `BytesColumn(name)` | `bytes` | `BYTEA` | `LONGBLOB` | Binary data |
-| `UUIDColumn(name)` | `uuid` | `UUID` | `CHAR(36)` | |
-| `JSONColumn(name)` | `json` | `JSONB` | `JSON` | |
-| `EnumColumn(name, vals...)` | `enum` | `TEXT` + named `CHECK` | `VARCHAR(255)` + named `CHECK` | Requires ≥ 1 unique value; editable cleanly |
-| `CustomColumn(name, rawSQL)` | `custom` | `<rawSQL>` verbatim | `<rawSQL>` verbatim | Vendor escape hatch (e.g. `INET`, `TEXT[]`, `VECTOR(1536)`) |
+| Method | Canonical Type | PostgreSQL SQL | MySQL 8.0+ SQL | SQLite 3.35+ SQL | Validation / Notes |
+| --- | --- | --- | --- | --- | --- |
+| `StringColumn(name)` | `string` | `TEXT` / `VARCHAR(n)` | `TEXT` / `VARCHAR(n)` | `TEXT` | Use `.MaxLen(n)` (`n > 0`) for `VARCHAR(n)` (required for MySQL keys/indexes) |
+| `IntColumn(name)` | `int` | `INTEGER` | `INT` | `INTEGER` | Supports `.AutoIncrement(strict)` |
+| `Int64Column(name)` | `int64` | `BIGINT` | `BIGINT` | `INTEGER` | Supports `.AutoIncrement(strict)` |
+| `Float64Column(name)` | `float64` | `DOUBLE PRECISION` | `DOUBLE` | `REAL` | |
+| `DecimalColumn(name, p, s)` | `decimal` | `NUMERIC(p, s)` | `DECIMAL(p, s)` | `NUMERIC` | Requires `p > 0`, `0 <= s <= p` |
+| `BoolColumn(name)` | `bool` | `BOOLEAN` | `BOOLEAN` | `INTEGER` | |
+| `DateTimeColumn(name)` | `datetime` | `TIMESTAMPTZ` | `DATETIME(6)` | `TEXT` | TZ-aware in PG; microsecond in MySQL; ISO-8601 UTC string in SQLite |
+| `DateColumn(name)` | `date` | `DATE` | `DATE` | `TEXT` | Calendar date |
+| `BytesColumn(name)` | `bytes` | `BYTEA` | `LONGBLOB` | `BLOB` | Binary data |
+| `UUIDColumn(name)` | `uuid` | `UUID` | `CHAR(36)` | `TEXT` | |
+| `JSONColumn(name)` | `json` | `JSONB` | `JSON` | `TEXT` | |
+| `EnumColumn(name, vals...)` | `enum` | `TEXT` + named `CHECK` | `VARCHAR(255)` + named `CHECK` | `TEXT` + named `CHECK` | Requires ≥ 1 unique value; editable cleanly |
+| `CustomColumn(name, rawSQL)` | `custom` | `<rawSQL>` verbatim | `<rawSQL>` verbatim | `<rawSQL>` verbatim | Vendor escape hatch (e.g. `INET`, `TEXT[]`, `VECTOR(1536)`) |
 
 ---
 
@@ -38,9 +39,9 @@ All column methods return `*mkit.ColumnBuilder`. Columns are nullable by default
 - `.MaxLen(n)` — `VARCHAR(n)` on `StringColumn` only (`n > 0`).
 - `.Default(expr)` — Raw SQL `DEFAULT` expression. Quote string literals (`"'active'"`). Cannot combine with `.AutoIncrement(...)` or `.Generated*()`.
 - `.Check(expr)` — Column-level SQL `CHECK` constraint (`chk_<table>_<col>`).
-- `.AutoIncrement(strict bool)` — Marks an `IntColumn`/`Int64Column` as auto-incrementing. When `strict` is `true`, requests strict auto-generation that disallows explicit insert values where supported (PostgreSQL `GENERATED ALWAYS` vs `BY DEFAULT AS IDENTITY`; ignored by MySQL `AUTO_INCREMENT`). Cannot combine with `.Default(...)` or `.Generated*()`.
+- `.AutoIncrement(strict bool)` — Marks an `IntColumn`/`Int64Column` as auto-incrementing. When `strict` is `true`, requests strict auto-generation that disallows explicit insert values where supported (PostgreSQL `GENERATED ALWAYS` vs `BY DEFAULT AS IDENTITY`; ignored by MySQL `AUTO_INCREMENT` and SQLite `AUTOINCREMENT`). Cannot combine with `.Default(...)` or `.Generated*()`.
 - `.GeneratedStored(expr)` — `GENERATED ALWAYS AS (<expr>) STORED`.
-- `.GeneratedVirtual(expr)` — `GENERATED ALWAYS AS (<expr>) VIRTUAL` (PostgreSQL 18+, MySQL 5.7+).
+- `.GeneratedVirtual(expr)` — `GENERATED ALWAYS AS (<expr>) VIRTUAL` (PostgreSQL 18+, MySQL 5.7+, SQLite 3.31+).
 - `.References(refTable, refColumn)` — Declares a FK from this column and returns `*mkit.ForeignKeyBuilder`.
 
 ---
@@ -91,7 +92,7 @@ Index names must be unique across the entire schema.
 ### Live Execution & Sync Verification (`*mkit.Runner`)
 
 ```go
-provider, err := postgres.NewProvider(db) // or mysql.NewProvider(db); db is any *sql.DB
+provider, err := postgres.NewProvider(db) // or mysql.NewProvider(db) / sqlite.NewProvider(db); db is any *sql.DB
 
 // Folder on disk ("" defaults to "./migrations"):
 runner, err := mkit.NewRunner(provider, "./migrations", models.User{}, models.Post{})
@@ -130,7 +131,7 @@ if err := report.Err(); err != nil { // wraps mkit.ErrSchemaDrift
 
 ### Low-Level Primitives
 
-- `mkit.Preview(migFS, dialect, version)` / `mkit.PreviewDir(dir, dialect, version)` (pass `postgres.New()` or `mysql.New()`) → `*mkit.MigrationPreview` (`.Up`, `.Down`, `.DownErr`, `.Transactional`, `.Filename`, `.Version`, `.Name`).
+- `mkit.Preview(migFS, dialect, version)` / `mkit.PreviewDir(dir, dialect, version)` (pass `postgres.New()`, `mysql.New()`, or `sqlite.New()`) → `*mkit.MigrationPreview` (`.Up`, `.Down`, `.DownErr`, `.Transactional`, `.Filename`, `.Version`, `.Name`).
 - `mkit.Collect(models...)` → `(*mkit.Schema, error)`
 - `mkit.Diff(prev, next, resolver)` → `(*mkit.Changelog, error)` (`nil` resolver treats unmatched removals as drops; `mkit.NewPromptResolver(os.Stdin, os.Stdout)` prompts interactively).
 - `mkit.Apply(base, cl)` / `mkit.Replay(changelogs...)` / `mkit.StepChangelog(cl, prev)`

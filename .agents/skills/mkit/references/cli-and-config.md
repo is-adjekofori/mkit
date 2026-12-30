@@ -5,13 +5,14 @@
 All fields are optional; CLI flags override config values. Unknown keys are rejected (`KnownFields`).
 
 ```yaml
-# Explicit dialect/provider name (e.g. "postgres", "mysql").
+# Explicit dialect/provider name (e.g. "postgres", "mysql", "sqlite").
 # Required for offline "mkit preview"; optional for DB commands when inferable from DSN.
 dialect: postgres
 
 # Optional Go import path for a third-party mkit.Provider package.
-# Omit for built-in PostgreSQL (pgx/v5/stdlib) and MySQL (go-sql-driver/mysql) support.
-# provider_import: github.com/acme/mkit-sqlite
+# Omit for built-in pure-Go PostgreSQL (pgx/v5/stdlib), MySQL (go-sql-driver/mysql),
+# and SQLite (modernc.org/sqlite) support.
+# provider_import: github.com/acme/mkit-cockroachdb
 
 # Directory storing numbered YAML changelogs (default: ./migrations).
 migrations_dir: ./migrations
@@ -159,3 +160,25 @@ Print `VERSION / NAME / STATE / APPLIED AT` table (strictly read-only; never cre
   - Optional `dialect` guard accepts `""`, `"mysql"`, or `"mariadb"` (case-insensitive).
   - `LoadApplied` checks `information_schema.tables` using `DATABASE()` and `?` placeholders (strictly read-only); `mkit_migrations` is created lazily on the first `ApplyUp`.
   - MySQL implicitly commits transactions on DDL statements; `transactional: false` runs statements sequentially on a single pinned `*sql.Conn` without `BEGIN`/`COMMIT`.
+
+---
+
+## SQLite 3.35+ Dialect (`dialect/sqlite`) Notes
+
+- **Quoting & Types:** Double-quoted identifiers (`"ident"`). `StringColumn` (bounded or unbounded) maps to `TEXT`, `Int`/`Int64`/`Bool` to `INTEGER`, `Float64` to `REAL`, `Decimal` to `NUMERIC`, `Bytes` to `BLOB`, and `DateTime`/`Date`/`UUID`/`JSON`/`Enum` to `TEXT`.
+- **DSNs (`cmd/mkit`):** Built-in pure-Go `modernc.org/sqlite` accepts `:memory:`, `sqlite://...`, `sqlite3://...`, `file:...`, and plain `.db`/`.sqlite`/`.sqlite3` paths, enabling `_pragma=foreign_keys(1)` and `_pragma=busy_timeout(5000)` by default unless overridden.
+- **AutoIncrement & generated columns:**
+  - Single-column integer primary keys with `.AutoIncrement(false)` or `.AutoIncrement(true)` render inline `INTEGER PRIMARY KEY AUTOINCREMENT` (`strict` is accepted and ignored; toggling `strict` alone emits zero SQL). Composite PKs or non-PK columns with `AutoIncrement` and generated columns in a PK are rejected with `ErrInvalidOperation`.
+  - Both `STORED` and `VIRTUAL` generated columns are supported (SQLite 3.31+).
+- **Native `ALTER TABLE` vs Automatic Table Rebuilds:**
+  - Native DDL is emitted for `CREATE TABLE`, `DROP TABLE`, `RENAME TABLE`, `RENAME COLUMN`, `CREATE INDEX`, `DROP INDEX`, and SQLite-permitted `ADD COLUMN` / `DROP COLUMN`.
+  - Unsupported in-place mutations (`ALTER COLUMN`, PK/Unique/Check/FK changes, and restricted column adds/drops such as `UNIQUE`, `CHECK`/`Enum`, `STORED` generated columns, or non-constant defaults) automatically render SQLite's temporary-table rebuild sequence (`CREATE TABLE "__mkit_new_..."` → `INSERT INTO ... SELECT ...` → `DROP TABLE` → `ALTER TABLE ... RENAME TO` → recreate indexes).
+  - SQLite-equivalent column edits (`String.MaxLen`, `Int` ↔ `Int64`, `Decimal` precision/scale, `AutoIncrementStrict`) emit zero SQL and avoid unnecessary rebuilds.
+  - `Provider` pins a single `*sql.Conn` for rebuilds, toggles `PRAGMA foreign_keys = OFF` outside the transaction when enabled, runs `PRAGMA foreign_key_check` prior to `COMMIT` (rolling back atomically on violation), and restores `PRAGMA foreign_keys = ON`.
+- **Indexes:**
+  - Supports column/expression keys, `ASC`/`DESC`, partial `WHERE` predicates, and default / `IndexBTree` (omits `USING`).
+  - Rejects `INCLUDE`, `NULLS NOT DISTINCT`, `NULLS FIRST`/`LAST`, `OpClass`, and `GIN`/`GiST`/`SPGiST`/`Hash`/`BRIN` methods with `ErrInvalidOperation`.
+- **Raw SQL (`type: raw_sql`) & transactions:**
+  - Optional `dialect` guard accepts `""`, `"sqlite"`, or `"sqlite3"` (case-insensitive).
+  - `LoadApplied` queries `sqlite_master` (strictly read-only); `"mkit_migrations"` is created lazily on the first `ApplyUp`.
+  - DDL is fully transactional in SQLite; `transactional: false` runs statements outside a transaction on a single pinned `*sql.Conn` (for `VACUUM;`, `PRAGMA`, etc.).

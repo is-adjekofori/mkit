@@ -19,12 +19,15 @@ import (
 	"github.com/is-adjekofori/mkit"
 	"github.com/is-adjekofori/mkit/dialect/mysql"
 	"github.com/is-adjekofori/mkit/dialect/postgres"
+	"github.com/is-adjekofori/mkit/dialect/sqlite"
 	_ "github.com/jackc/pgx/v5/stdlib"
+	_ "modernc.org/sqlite"
 )
 
 func init() {
 	_ = mkit.RegisterProvider("postgres", openBundledPostgres, "postgresql")
 	_ = mkit.RegisterProvider("mysql", openBundledMySQL)
+	_ = mkit.RegisterProvider("sqlite", openBundledSQLite, "sqlite3")
 }
 
 func openBundledPostgres(ctx context.Context, dsn string) (mkit.Provider, func() error, error) {
@@ -124,6 +127,108 @@ func normalizeMySQLDSN(raw string) (string, error) {
 		cfg.ParseTime = true
 	}
 	return cfg.FormatDSN(), nil
+}
+
+func openBundledSQLite(ctx context.Context, dsn string) (mkit.Provider, func() error, error) {
+	normalized, inMemory, err := normalizeSQLiteDSN(dsn)
+	if err != nil {
+		return nil, nil, err
+	}
+	db, err := sql.Open("sqlite", normalized)
+	if err != nil {
+		return nil, nil, fmt.Errorf("open sqlite database: %w", err)
+	}
+	if inMemory {
+		// Pin in-memory SQLite databases to a single pooled connection so
+		// separate pool connections do not open isolated empty databases.
+		db.SetMaxOpenConns(1)
+	}
+	if err := db.PingContext(ctx); err != nil {
+		_ = db.Close()
+		return nil, nil, fmt.Errorf("ping sqlite database: %w", err)
+	}
+	provider, err := sqlite.NewProvider(db)
+	if err != nil {
+		_ = db.Close()
+		return nil, nil, err
+	}
+	return provider, db.Close, nil
+}
+
+// normalizeSQLiteDSN translates sqlite://, sqlite3://, file:, :memory:, or
+// plain file path DSNs into a modernc.org/sqlite DSN with foreign_keys=ON and
+// busy_timeout=5000 pragmas enabled by default unless already specified.
+// Error messages never echo raw DSNs.
+func normalizeSQLiteDSN(raw string) (dsn string, inMemory bool, err error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", false, errors.New("sqlite DSN must not be empty")
+	}
+
+	lower := strings.ToLower(trimmed)
+	target := trimmed
+	switch {
+	case strings.HasPrefix(lower, "sqlite://"):
+		target = trimmed[len("sqlite://"):]
+	case strings.HasPrefix(lower, "sqlite3://"):
+		target = trimmed[len("sqlite3://"):]
+	}
+
+	pathPart, rawQuery, hasQuery := strings.Cut(target, "?")
+	if strings.TrimSpace(pathPart) == "" {
+		return "", false, errors.New("sqlite DSN is missing database path")
+	}
+
+	lowerPath := strings.ToLower(pathPart)
+	if lowerPath == ":memory:" || strings.HasPrefix(lowerPath, "file::memory:") {
+		inMemory = true
+	}
+
+	var params url.Values
+	if hasQuery && rawQuery != "" {
+		parsed, perr := url.ParseQuery(rawQuery)
+		if perr != nil {
+			return "", false, errors.New("invalid sqlite DSN query parameters")
+		}
+		params = parsed
+		if strings.EqualFold(params.Get("mode"), "memory") {
+			inMemory = true
+		}
+	} else {
+		params = url.Values{}
+	}
+
+	if !hasSQLitePragma(params, "foreign_keys") && !hasQueryParamFold(params, "_fk") && !hasQueryParamFold(params, "_foreign_keys") {
+		params.Add("_pragma", "foreign_keys(1)")
+	}
+	if !hasSQLitePragma(params, "busy_timeout") && !hasQueryParamFold(params, "_busy_timeout") {
+		params.Add("_pragma", "busy_timeout(5000)")
+	}
+
+	encoded := params.Encode()
+	if encoded == "" {
+		return pathPart, inMemory, nil
+	}
+	return pathPart + "?" + encoded, inMemory, nil
+}
+
+func hasSQLitePragma(q url.Values, pragmaName string) bool {
+	prefix := strings.ToLower(pragmaName)
+	for k, vals := range q {
+		if !strings.EqualFold(k, "_pragma") {
+			continue
+		}
+		for _, v := range vals {
+			lower := strings.ToLower(strings.TrimSpace(v))
+			if lower == prefix ||
+				strings.HasPrefix(lower, prefix+"(") ||
+				strings.HasPrefix(lower, prefix+"=") ||
+				strings.HasPrefix(lower, prefix+" ") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func hasQueryParamFold(q url.Values, key string) bool {

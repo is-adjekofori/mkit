@@ -23,7 +23,8 @@ Instead of hand-writing imperative migration scripts or maintaining a full ORM, 
 | `github.com/is-adjekofori/mkit`                                          | Core schema builder, diff/replay engine, YAML store, drift detection, `Runner`, `Dialect`, and `Provider` contracts. Contains **zero** SQL or `database/sql` dependencies. |
 | [`github.com/is-adjekofori/mkit/dialect/postgres`](./dialect/postgres)   | PostgreSQL `Dialect` (offline SQL renderer) and SQL-driver-free `Provider` over standard `*sql.DB`.                                                                        |
 | [`github.com/is-adjekofori/mkit/dialect/mysql`](./dialect/mysql)         | MySQL 8.0+ `Dialect` (offline SQL renderer) and SQL-driver-free `Provider` over standard `*sql.DB`.                                                                        |
-| `github.com/is-adjekofori/mkit/cmd/mkit`                                 | Developer CLI with built-in PostgreSQL (`pgx/v5/stdlib`) and MySQL (`go-sql-driver/mysql`) execution, plus optional custom `--provider-import` support.                    |
+| [`github.com/is-adjekofori/mkit/dialect/sqlite`](./dialect/sqlite)       | SQLite 3.35+ `Dialect` (offline SQL renderer with automatic table rebuilds) and SQL-driver-free `Provider` over standard `*sql.DB`.                                        |
+| `github.com/is-adjekofori/mkit/cmd/mkit`                                 | Developer CLI with built-in pure-Go PostgreSQL (`pgx/v5/stdlib`), MySQL (`go-sql-driver/mysql`), and SQLite (`modernc.org/sqlite`) execution, plus optional `--provider-import`. |
 
 ---
 
@@ -173,23 +174,25 @@ operations:
 Inspect the exact SQL that will run for a specific version — no database connection required:
 
 ```bash
-# Show UP SQL (pass --dialect postgres or --dialect mysql)
+# Show UP SQL (pass --dialect postgres, --dialect mysql, or --dialect sqlite)
 mkit preview 0001 --dialect postgres
 
 # Show both UP and inferred DOWN (rollback) SQL
 mkit preview 0001 --dialect postgres --down
 ```
 
-_(If you set `dialect: postgres` or `dialect: mysql` in `mkit.config.yml`, you can omit `--dialect`.)_
+_(If you set `dialect: postgres`, `dialect: mysql`, or `dialect: sqlite` in `mkit.config.yml`, you can omit `--dialect`.)_
 
 ### 5. Apply, check status, and roll back
 
-Point `DATABASE_URL` (or pass `--dsn`) at your PostgreSQL or MySQL database:
+Point `DATABASE_URL` (or pass `--dsn`) at your PostgreSQL, MySQL, or SQLite database:
 
 ```bash
 export DATABASE_URL="postgres://postgres:postgres@localhost:5432/myapp?sslmode=disable"
 # or for MySQL:
 # export DATABASE_URL="mysql://root:secret@localhost:3306/myapp"
+# or for SQLite:
+# export DATABASE_URL="./myapp.db"
 
 mkit status     # shows 0001_initial_schema as pending (read-only)
 mkit up         # applies all pending changelogs in order
@@ -197,7 +200,7 @@ mkit status     # shows 0001_initial_schema as applied
 mkit down       # rolls back the most recent migration (default: 1 step)
 ```
 
-Because `cmd/mkit` bundles pure-Go drivers for PostgreSQL (`pgx/v5/stdlib`) and MySQL (`go-sql-driver/mysql`), `up`, `down`, `status`, and `check --db` work out of the box for both engines without any driver configuration.
+Because `cmd/mkit` bundles pure-Go drivers for PostgreSQL (`pgx/v5/stdlib`), MySQL (`go-sql-driver/mysql`), and SQLite (`modernc.org/sqlite`), `up`, `down`, `status`, and `check --db` work out of the box for all three engines with zero CGO and no driver configuration.
 
 ---
 
@@ -207,21 +210,21 @@ Because `cmd/mkit` bundles pure-Go drivers for PostgreSQL (`pgx/v5/stdlib`) and 
 
 All column methods on `*mkit.TableBuilder` return a `*mkit.ColumnBuilder` for fluent chaining.
 
-| Builder Method               | Canonical Type | PostgreSQL SQL        | MySQL 8.0+ SQL           | Notes                                                                |
-| ---------------------------- | -------------- | --------------------- | ------------------------ | -------------------------------------------------------------------- |
-| `StringColumn(name)`         | `string`       | `TEXT` / `VARCHAR(n)` | `TEXT` / `VARCHAR(n)`    | Use `.MaxLen(n)` for `VARCHAR(n)` (required on MySQL key columns)    |
-| `IntColumn(name)`            | `int`          | `INTEGER`             | `INT`                    | Supports `.AutoIncrement(strict)`                                    |
-| `Int64Column(name)`          | `int64`        | `BIGINT`              | `BIGINT`                 | Supports `.AutoIncrement(strict)`                                    |
-| `Float64Column(name)`        | `float64`      | `DOUBLE PRECISION`    | `DOUBLE`                 |                                                                      |
-| `DecimalColumn(name, p, s)`  | `decimal`      | `NUMERIC(p, s)`       | `DECIMAL(p, s)`          | Requires `p > 0`, `0 <= s <= p`                                      |
-| `BoolColumn(name)`           | `bool`         | `BOOLEAN`             | `BOOLEAN`                |                                                                      |
-| `DateTimeColumn(name)`       | `datetime`     | `TIMESTAMPTZ`         | `DATETIME(6)`            | Microsecond precision on MySQL; timezone-aware on PostgreSQL         |
-| `DateColumn(name)`           | `date`         | `DATE`                | `DATE`                   | Calendar date                                                        |
-| `BytesColumn(name)`          | `bytes`        | `BYTEA`               | `LONGBLOB`               | Binary data                                                          |
-| `UUIDColumn(name)`           | `uuid`         | `UUID`                | `CHAR(36)`               |                                                                      |
-| `JSONColumn(name)`           | `json`         | `JSONB`               | `JSON`                   |                                                                      |
-| `EnumColumn(name, vals...)`  | `enum`         | `TEXT` + `CHECK`      | `VARCHAR(255)` + `CHECK` | Editable without rebuilding enum types; requires ≥ 1 unique value    |
-| `CustomColumn(name, rawSQL)` | `custom`       | `<rawSQL>` verbatim   | `<rawSQL>` verbatim      | Escape hatch for vendor-specific types (e.g. `INET`, `VECTOR(1536)`) |
+| Builder Method               | Canonical Type | PostgreSQL SQL        | MySQL 8.0+ SQL           | SQLite 3.35+ SQL     | Notes                                                                |
+| ---------------------------- | -------------- | --------------------- | ------------------------ | -------------------- | -------------------------------------------------------------------- |
+| `StringColumn(name)`         | `string`       | `TEXT` / `VARCHAR(n)` | `TEXT` / `VARCHAR(n)`    | `TEXT`               | Use `.MaxLen(n)` for `VARCHAR(n)` (required on MySQL key columns)    |
+| `IntColumn(name)`            | `int`          | `INTEGER`             | `INT`                    | `INTEGER`            | Supports `.AutoIncrement(strict)`                                    |
+| `Int64Column(name)`          | `int64`        | `BIGINT`              | `BIGINT`                 | `INTEGER`            | Supports `.AutoIncrement(strict)`                                    |
+| `Float64Column(name)`        | `float64`      | `DOUBLE PRECISION`    | `DOUBLE`                 | `REAL`               |                                                                      |
+| `DecimalColumn(name, p, s)`  | `decimal`      | `NUMERIC(p, s)`       | `DECIMAL(p, s)`          | `NUMERIC`            | Requires `p > 0`, `0 <= s <= p`                                      |
+| `BoolColumn(name)`           | `bool`         | `BOOLEAN`             | `BOOLEAN`                | `INTEGER`            |                                                                      |
+| `DateTimeColumn(name)`       | `datetime`     | `TIMESTAMPTZ`         | `DATETIME(6)`            | `TEXT`               | TZ-aware on PG, microsecond on MySQL, ISO-8601 UTC string on SQLite  |
+| `DateColumn(name)`           | `date`         | `DATE`                | `DATE`                   | `TEXT`               | Calendar date                                                        |
+| `BytesColumn(name)`          | `bytes`        | `BYTEA`               | `LONGBLOB`               | `BLOB`               | Binary data                                                          |
+| `UUIDColumn(name)`           | `uuid`         | `UUID`                | `CHAR(36)`               | `TEXT`               |                                                                      |
+| `JSONColumn(name)`           | `json`         | `JSONB`               | `JSON`                   | `TEXT`               |                                                                      |
+| `EnumColumn(name, vals...)`  | `enum`         | `TEXT` + `CHECK`      | `VARCHAR(255)` + `CHECK` | `TEXT` + `CHECK`     | Editable without rebuilding enum types; requires ≥ 1 unique value    |
+| `CustomColumn(name, rawSQL)` | `custom`       | `<rawSQL>` verbatim   | `<rawSQL>` verbatim      | `<rawSQL>` verbatim  | Escape hatch for vendor-specific types (e.g. `INET`, `VECTOR(1536)`) |
 
 ### Column Modifiers (`*ColumnBuilder`)
 
@@ -236,7 +239,7 @@ t.StringColumn("slug").
 ```
 
 - `.PrimaryKey()` — Marks the column as the table's primary key and implies `.NotNull()`.
-- `.AutoIncrement(strict bool)` — Marks an `IntColumn` or `Int64Column` as auto-incrementing. When `strict` is `true`, requests strict auto-generation that disallows explicit insert values where supported (for example, `GENERATED ALWAYS AS IDENTITY` vs `GENERATED BY DEFAULT AS IDENTITY` in PostgreSQL; dialects whose engine lacks a strict mode, such as MySQL `AUTO_INCREMENT`, ignore `strict`). Cannot be combined with `.Default(...)` or `.Generated*()`.
+- `.AutoIncrement(strict bool)` — Marks an `IntColumn` or `Int64Column` as auto-incrementing. When `strict` is `true`, requests strict auto-generation that disallows explicit insert values where supported (for example, `GENERATED ALWAYS AS IDENTITY` vs `GENERATED BY DEFAULT AS IDENTITY` in PostgreSQL; dialects whose engine lacks a strict mode, such as MySQL `AUTO_INCREMENT` and SQLite `AUTOINCREMENT`, ignore `strict`). Cannot be combined with `.Default(...)` or `.Generated*()`.
 - `.GeneratedStored(expr)` — Declares a stored generated column (`GENERATED ALWAYS AS (<expr>) STORED`). Cannot be combined with `.Default(...)` or `.AutoIncrement(...)`.
 - `.GeneratedVirtual(expr)` — Declares a virtual generated column (`GENERATED ALWAYS AS (<expr>) VIRTUAL`, supported on PostgreSQL 18+, SQLite 3.31+, and MySQL 5.7+). Cannot be combined with `.Default(...)` or `.AutoIncrement(...)`.
 - `.NotNull()` — Marks the column `NOT NULL` (columns are nullable by default).
@@ -405,13 +408,13 @@ Configure via `numbering: timestamp` in `mkit.config.yml` or `--numbering timest
 All fields are optional; CLI flags always override values from `mkit.config.yml`. Unknown YAML keys are rejected to catch typos early.
 
 ```yaml
-# Explicit dialect/provider name (e.g. "postgres", "mysql").
+# Explicit dialect/provider name (e.g. "postgres", "mysql", "sqlite").
 # Required for offline "mkit preview"; optional for DB commands when inferable from DSN.
 dialect: postgres
 
 # Optional Go import path for a third-party mkit.Provider package.
-# Omit for built-in PostgreSQL and MySQL support.
-# provider_import: github.com/acme/mkit-sqlite
+# Omit for built-in PostgreSQL, MySQL, and SQLite support.
+# provider_import: github.com/acme/mkit-cockroachdb
 
 # Directory storing numbered YAML changelogs (default: ./migrations).
 migrations_dir: ./migrations
@@ -483,7 +486,7 @@ mkit status --config ./configs/mkit.yml --dir ./db/migrations
 - `mkit status`, `mkit check --db`, `mkit down`, and `mkit up` (when 0 migrations are pending) are strictly read-only and **never** create a tracking table in an empty database.
 - `mkit status` on a fresh database simply reports all YAML changelogs as `pending`.
 - `mkit down` when 0 migrations are applied fails with `ErrNoAppliedMigrations`.
-- Built-in providers lazily create their internal `mkit_migrations` table on the first pending migration applied by `up` (atomically inside the migration transaction in PostgreSQL; note that MySQL implicitly commits on DDL statements).
+- Built-in providers lazily create their internal `mkit_migrations` table on the first pending migration applied by `up` (atomically inside the migration transaction in PostgreSQL and SQLite; note that MySQL implicitly commits on DDL statements).
 
 ---
 
@@ -525,6 +528,7 @@ func main() {
 
 	// 1. Wrap your *sql.DB in a dialect provider (driver-agnostic).
 	//    For MySQL, import github.com/is-adjekofori/mkit/dialect/mysql and call mysql.NewProvider(db).
+	//    For SQLite, import github.com/is-adjekofori/mkit/dialect/sqlite and call sqlite.NewProvider(db).
 	provider, err := postgres.NewProvider(db)
 	if err != nil {
 		log.Fatal(err)
@@ -637,12 +641,12 @@ To use a custom third-party provider with the `mkit` CLI:
 1. Register a `mkit.ProviderConstructor` inside your provider package's `init()`:
    ```go
    func init() {
-       _ = mkit.RegisterProvider("sqlite", openSQLiteProvider, "sqlite3")
+       _ = mkit.RegisterProvider("cockroachdb", openCockroachProvider)
    }
    ```
 2. Pass `--provider-import` (or set `provider_import` in `mkit.config.yml`):
    ```bash
-   mkit up --provider-import github.com/acme/mkit-sqlite --dsn ./app.db
+   mkit up --dialect cockroachdb --provider-import github.com/acme/mkit-cockroachdb --dsn "$DATABASE_URL"
    ```
    When `provider_import` is set, `cmd/mkit` runs an ephemeral harness inside your Go module that blank-imports your provider package and opens it via `mkit.OpenProvider`.
 

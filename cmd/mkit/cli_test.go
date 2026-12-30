@@ -2,19 +2,16 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"database/sql"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/is-adjekofori/mkit"
-	_ "github.com/mattn/go-sqlite3"
+	_ "modernc.org/sqlite"
 )
 
 func setupSampleProject(t *testing.T) string {
@@ -25,23 +22,35 @@ func setupSampleProject(t *testing.T) string {
 	}
 
 	goDirective := "go 1.26.0"
+	sqliteModLine := ""
+	var indirectReqs []string
 	if rootMod, err := os.ReadFile(filepath.Join(repoRoot, "go.mod")); err == nil {
 		for line := range strings.SplitSeq(string(rootMod), "\n") {
 			trimmed := strings.TrimSpace(line)
 			if strings.HasPrefix(trimmed, "go ") {
 				goDirective = trimmed
-				break
+			}
+			if strings.HasPrefix(trimmed, "modernc.org/sqlite ") {
+				sqliteModLine = trimmed
+			}
+			if strings.Contains(trimmed, "// indirect") || strings.HasPrefix(trimmed, "gopkg.in/yaml.v3 ") {
+				indirectReqs = append(indirectReqs, "\t"+trimmed)
 			}
 		}
+	}
+	if sqliteModLine == "" {
+		t.Fatal("failed to locate modernc.org/sqlite version in repo go.mod")
 	}
 
 	projDir := t.TempDir()
 	goMod := "module example.com/sampleapp\n\n" + goDirective + "\n\n" +
 		"require (\n" +
 		"\tgithub.com/is-adjekofori/mkit v0.0.0\n" +
-		"\tgithub.com/mattn/go-sqlite3 v1.14.53\n" +
+		"\t" + sqliteModLine + "\n" +
 		")\n\n" +
-		"require gopkg.in/yaml.v3 v3.0.1 // indirect\n\n" +
+		"require (\n" +
+		strings.Join(indirectReqs, "\n") + "\n" +
+		")\n\n" +
 		"replace github.com/is-adjekofori/mkit => " + repoRoot + "\n"
 	if err := os.WriteFile(filepath.Join(projDir, "go.mod"), []byte(goMod), 0o644); err != nil {
 		t.Fatalf("write go.mod: %v", err)
@@ -110,7 +119,7 @@ func (*Job) Migrate(t *mkit.TableBuilder) {
 		t.Fatalf("write job.go: %v", err)
 	}
 
-	// Add a minimal custom SQLite provider package inside the sample project so we can
+	// Add a custom SQLite provider package inside the sample project so we can
 	// test custom --provider-import harness execution end-to-end against a real SQLite file database.
 	sqliteDir := filepath.Join(projDir, "internal", "sqliteprovider")
 	if err := os.MkdirAll(sqliteDir, 0o755); err != nil {
@@ -121,23 +130,18 @@ func (*Job) Migrate(t *mkit.TableBuilder) {
 import (
 	"context"
 	"database/sql"
-	"fmt"
-	"strings"
-	"time"
 
 	"github.com/is-adjekofori/mkit"
-	_ "github.com/mattn/go-sqlite3"
+	"github.com/is-adjekofori/mkit/dialect/sqlite"
+	_ "modernc.org/sqlite"
 )
 
-const trackingTable = "mkit_migrations"
-
 func init() {
-	_ = mkit.RegisterDialect(dialect{})
 	_ = mkit.RegisterProvider("sqlite", openProvider)
 }
 
 func openProvider(ctx context.Context, dsn string) (mkit.Provider, func() error, error) {
-	db, err := sql.Open("sqlite3", dsn)
+	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -145,176 +149,12 @@ func openProvider(ctx context.Context, dsn string) (mkit.Provider, func() error,
 		_ = db.Close()
 		return nil, nil, err
 	}
-	return &provider{db: db}, db.Close, nil
-}
-
-type dialect struct{}
-
-func (dialect) Name() string        { return "sqlite" }
-func (dialect) quoteIdent(s string) string { return ` + "`\"` + strings.ReplaceAll(s, `\"`, `\"\"`) + `\"`" + ` }
-
-func (dialect) columnTypeSQL(col *mkit.Column) (string, error) {
-	switch col.Type {
-	case mkit.TypeInt, mkit.TypeInt64, mkit.TypeBool:
-		return "INTEGER", nil
-	case mkit.TypeFloat64, mkit.TypeDecimal:
-		return "REAL", nil
-	default:
-		return "TEXT", nil
-	}
-}
-
-func (d dialect) RenderUp(cl *mkit.Changelog, prev *mkit.Schema) ([]string, error) {
-	steps, err := mkit.StepChangelog(cl, prev)
+	p, err := sqlite.NewProvider(db)
 	if err != nil {
-		return nil, err
+		_ = db.Close()
+		return nil, nil, err
 	}
-	var stmts []string
-	for _, s := range steps {
-		op := s.Operation
-		switch op.Type {
-		case mkit.OpCreateTable:
-			var parts []string
-			for _, col := range op.TableDef.Columns {
-				tSQL, _ := d.columnTypeSQL(col)
-				line := d.quoteIdent(col.Name) + " " + tSQL
-				if col.PrimaryKey && len(op.TableDef.PrimaryKey) == 1 {
-					line += " PRIMARY KEY"
-					if col.AutoIncrement {
-						line += " AUTOINCREMENT"
-					}
-				} else if col.NotNull {
-					line += " NOT NULL"
-				}
-				parts = append(parts, line)
-			}
-			stmts = append(stmts, fmt.Sprintf("CREATE TABLE %s (%s);", d.quoteIdent(op.TableDef.Name), strings.Join(parts, ", ")))
-		case mkit.OpAddColumn:
-			tSQL, _ := d.columnTypeSQL(op.Column)
-			stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s %s;", d.quoteIdent(op.Table), d.quoteIdent(op.Column.Name), tSQL))
-		case mkit.OpRenameColumn:
-			stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s RENAME COLUMN %s TO %s;", d.quoteIdent(op.Table), d.quoteIdent(op.From), d.quoteIdent(op.To)))
-		case mkit.OpCreateIndex:
-			cols := make([]string, len(op.Index.Columns))
-			for i, c := range op.Index.Columns {
-				cols[i] = d.quoteIdent(c)
-			}
-			stmts = append(stmts, fmt.Sprintf("CREATE INDEX %s ON %s (%s);", d.quoteIdent(op.Index.Name), d.quoteIdent(op.Table), strings.Join(cols, ", ")))
-		}
-	}
-	return stmts, nil
-}
-
-func (d dialect) RenderDown(cl *mkit.Changelog, prev *mkit.Schema) ([]string, error) {
-	steps, err := mkit.StepChangelog(cl, prev)
-	if err != nil {
-		return nil, err
-	}
-	var stmts []string
-	for i := len(steps) - 1; i >= 0; i-- {
-		op := steps[i].Operation
-		switch op.Type {
-		case mkit.OpCreateTable:
-			stmts = append(stmts, fmt.Sprintf("DROP TABLE %s;", d.quoteIdent(op.TableDef.Name)))
-		case mkit.OpAddColumn:
-			stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s DROP COLUMN %s;", d.quoteIdent(op.Table), d.quoteIdent(op.Column.Name)))
-		case mkit.OpRenameColumn:
-			stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s RENAME COLUMN %s TO %s;", d.quoteIdent(op.Table), d.quoteIdent(op.To), d.quoteIdent(op.From)))
-		case mkit.OpCreateIndex:
-			stmts = append(stmts, fmt.Sprintf("DROP INDEX %s;", d.quoteIdent(op.Index.Name)))
-		}
-	}
-	return stmts, nil
-}
-
-type provider struct {
-	dialect
-	db *sql.DB
-}
-
-func (p *provider) LoadApplied(ctx context.Context) ([]mkit.AppliedRecord, error) {
-	var exists bool
-	if err := p.db.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?);", trackingTable).Scan(&exists); err != nil {
-		return nil, fmt.Errorf("%w: %v", mkit.ErrMigrationFailed, err)
-	}
-	if !exists {
-		return nil, nil
-	}
-	rows, err := p.db.QueryContext(ctx, "SELECT \"version\", \"name\", \"checksum\", \"applied_at\" FROM \"mkit_migrations\" ORDER BY \"version\" ASC;")
-	if err != nil {
-		return nil, fmt.Errorf("%w: %v", mkit.ErrMigrationFailed, err)
-	}
-	defer rows.Close()
-	var out []mkit.AppliedRecord
-	for rows.Next() {
-		var rec mkit.AppliedRecord
-		var ts string
-		if err := rows.Scan(&rec.Version, &rec.Name, &rec.Checksum, &ts); err != nil {
-			return nil, fmt.Errorf("%w: %v", mkit.ErrMigrationFailed, err)
-		}
-		if t, err := time.Parse(time.RFC3339Nano, ts); err == nil {
-			rec.AppliedAt = t
-		}
-		out = append(out, rec)
-	}
-	return out, rows.Err()
-}
-
-func (p *provider) ApplyUp(ctx context.Context, cl *mkit.Changelog, prev *mkit.Schema, rec mkit.AppliedRecord) ([]string, error) {
-	stmts, err := p.RenderUp(cl, prev)
-	if err != nil {
-		return nil, err
-	}
-	tx, err := p.db.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %v", mkit.ErrMigrationFailed, err)
-	}
-	defer func() { _ = tx.Rollback() }()
-	var exists bool
-	if err := tx.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?);", trackingTable).Scan(&exists); err != nil {
-		return nil, fmt.Errorf("%w: %v", mkit.ErrMigrationFailed, err)
-	}
-	if !exists {
-		if _, err := tx.ExecContext(ctx, "CREATE TABLE \"mkit_migrations\" (\"version\" TEXT PRIMARY KEY, \"name\" TEXT NOT NULL, \"checksum\" TEXT NOT NULL, \"applied_at\" TEXT NOT NULL);"); err != nil {
-			return nil, fmt.Errorf("%w: %v", mkit.ErrMigrationFailed, err)
-		}
-	}
-	for _, stmt := range stmts {
-		if _, err := tx.ExecContext(ctx, stmt); err != nil {
-			return nil, fmt.Errorf("%w: %v", mkit.ErrMigrationFailed, err)
-		}
-	}
-	if _, err := tx.ExecContext(ctx, "INSERT INTO \"mkit_migrations\" (\"version\", \"name\", \"checksum\", \"applied_at\") VALUES (?, ?, ?, ?);", rec.Version, rec.Name, rec.Checksum, rec.AppliedAt.UTC().Format(time.RFC3339Nano)); err != nil {
-		return nil, fmt.Errorf("%w: %v", mkit.ErrMigrationFailed, err)
-	}
-	if err := tx.Commit(); err != nil {
-		return nil, fmt.Errorf("%w: %v", mkit.ErrMigrationFailed, err)
-	}
-	return stmts, nil
-}
-
-func (p *provider) ApplyDown(ctx context.Context, cl *mkit.Changelog, prev *mkit.Schema, version string) ([]string, error) {
-	stmts, err := p.RenderDown(cl, prev)
-	if err != nil {
-		return nil, err
-	}
-	tx, err := p.db.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %v", mkit.ErrMigrationFailed, err)
-	}
-	defer func() { _ = tx.Rollback() }()
-	for _, stmt := range stmts {
-		if _, err := tx.ExecContext(ctx, stmt); err != nil {
-			return nil, fmt.Errorf("%w: %v", mkit.ErrMigrationFailed, err)
-		}
-	}
-	if _, err := tx.ExecContext(ctx, "DELETE FROM \"mkit_migrations\" WHERE \"version\" = ?;", version); err != nil {
-		return nil, fmt.Errorf("%w: %v", mkit.ErrMigrationFailed, err)
-	}
-	if err := tx.Commit(); err != nil {
-		return nil, fmt.Errorf("%w: %v", mkit.ErrMigrationFailed, err)
-	}
-	return stmts, nil
+	return p, db.Close, nil
 }
 `
 	if err := os.WriteFile(filepath.Join(sqliteDir, "sqlite.go"), []byte(sqliteProviderSrc), 0o644); err != nil {
@@ -485,6 +325,21 @@ func (User) Migrate(t *mig.TableBuilder) {
 		t.Fatalf("unexpected mysql preview --down output:\n%s", stdout.String())
 	}
 
+	// 8c. mkit preview --down with explicit --dialect sqlite renders SQLite UP and DOWN SQL.
+	stdout.Reset()
+	stderr.Reset()
+	if err := run([]string{"preview", "0002", "--down", "--dialect", "sqlite"}, projDir, strings.NewReader(""), &stdout, &stderr); err != nil {
+		t.Fatalf("mkit preview --down --dialect sqlite failed: %v\nstderr: %s", err, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "-- [UP] 0002_rename_bio.yml (sqlite)") ||
+		!strings.Contains(stdout.String(), `ALTER TABLE "users" RENAME COLUMN "bio" TO "about";`) ||
+		!strings.Contains(stdout.String(), `ALTER TABLE "users" ADD COLUMN "phone" TEXT;`) ||
+		!strings.Contains(stdout.String(), "-- [DOWN] 0002_rename_bio.yml (sqlite)") ||
+		!strings.Contains(stdout.String(), `ALTER TABLE "users" DROP COLUMN "phone";`) ||
+		!strings.Contains(stdout.String(), `ALTER TABLE "users" RENAME COLUMN "about" TO "bio";`) {
+		t.Fatalf("unexpected sqlite preview --down output:\n%s", stdout.String())
+	}
+
 	// 9. End-to-end mkit up, status, and down against a real SQLite DB file via
 	// --provider-import (zero --driver-import needed!), inferring "sqlite" from the .db DSN!
 	dbPath := filepath.Join(projDir, "app.db")
@@ -507,7 +362,7 @@ func (User) Migrate(t *mig.TableBuilder) {
 	}
 
 	// Verify real SQLite DB has both applied tables and renamed "about" + added "phone" columns.
-	db, err := sql.Open("sqlite3", dbPath)
+	db, err := sql.Open("sqlite", dbPath)
 	if err != nil {
 		t.Fatalf("open sqlite db: %v", err)
 	}
@@ -697,14 +552,20 @@ func TestCLI_BundledProvidersDirectResolution(t *testing.T) {
 	if !slices.Contains(sql.Drivers(), "mysql") {
 		t.Fatalf("expected bundled mysql driver in sql.Drivers(), got %v", sql.Drivers())
 	}
+	if !slices.Contains(sql.Drivers(), "sqlite") {
+		t.Fatalf("expected bundled sqlite driver in sql.Drivers(), got %v", sql.Drivers())
+	}
 	if !mkit.HasProvider("postgres") || !mkit.HasProvider("postgresql") {
 		t.Fatal("expected bundled postgres provider registered in cmd/mkit")
 	}
 	if !mkit.HasProvider("mysql") {
 		t.Fatal("expected bundled mysql provider registered in cmd/mkit")
 	}
+	if !mkit.HasProvider("sqlite") || !mkit.HasProvider("sqlite3") {
+		t.Fatal("expected bundled sqlite provider registered in cmd/mkit")
+	}
 
-	// Directory with NO go.mod at all — built-in postgres and mysql resolve directly in-process!
+	// Directory with NO go.mod at all — built-in postgres, mysql, and sqlite resolve directly in-process!
 	standaloneDir := t.TempDir()
 	plan, err := resolveDBExecution(standaloneDir, "up", 0, dbFlags{
 		dsn: "postgres://user:pass@localhost:5432/app?sslmode=disable",
@@ -732,10 +593,23 @@ func TestCLI_BundledProvidersDirectResolution(t *testing.T) {
 		t.Fatalf("got dialect=%q, want mysql", mysqlPlan.Direct.DialectName)
 	}
 
+	sqlitePlan, err := resolveDBExecution(standaloneDir, "up", 0, dbFlags{
+		dsn: filepath.Join(standaloneDir, "app.db"),
+	})
+	if err != nil {
+		t.Fatalf("resolveDBExecution(sqlite direct): %v", err)
+	}
+	if sqlitePlan.UseHarness {
+		t.Fatal("expected UseHarness=false for built-in sqlite without custom provider_import")
+	}
+	if sqlitePlan.Direct.DialectName != "sqlite" {
+		t.Fatalf("got dialect=%q, want sqlite", sqlitePlan.Direct.DialectName)
+	}
+
 	// Unregistered provider without --provider-import fails clearly.
 	if _, err := resolveDBExecution(standaloneDir, "up", 0, dbFlags{
-		dsn:     filepath.Join(standaloneDir, "app.db"),
-		dialect: "sqlite",
+		dsn:     "oracle://localhost/app",
+		dialect: "oracle",
 	}); err == nil || !strings.Contains(err.Error(), "not built into cmd/mkit") {
 		t.Fatalf("expected clear error for unregistered provider, got %v", err)
 	}
@@ -832,187 +706,116 @@ func TestNormalizeMySQLDSN(t *testing.T) {
 	})
 }
 
-// directSQLiteTestDialect & directSQLiteTestProvider exercise cmd/mkit's direct
-// (no-harness) in-process up/down/status and check --db paths against SQLite.
-type directSQLiteTestDialect struct{}
-
-func (directSQLiteTestDialect) Name() string { return "sqlite_direct_test" }
-func (directSQLiteTestDialect) quoteIdent(s string) string {
-	return `"` + strings.ReplaceAll(s, `"`, `""`) + `"`
-}
-
-func (directSQLiteTestDialect) columnTypeSQL(col *mkit.Column) (string, error) {
-	switch col.Type {
-	case mkit.TypeInt, mkit.TypeInt64, mkit.TypeBool:
-		return "INTEGER", nil
-	case mkit.TypeFloat64, mkit.TypeDecimal:
-		return "REAL", nil
-	default:
-		return "TEXT", nil
-	}
-}
-
-func (d directSQLiteTestDialect) RenderUp(cl *mkit.Changelog, prev *mkit.Schema) ([]string, error) {
-	steps, err := mkit.StepChangelog(cl, prev)
-	if err != nil {
-		return nil, err
-	}
-	var stmts []string
-	for _, s := range steps {
-		op := s.Operation
-		switch op.Type {
-		case mkit.OpCreateTable:
-			var parts []string
-			for _, col := range op.TableDef.Columns {
-				tSQL, _ := d.columnTypeSQL(col)
-				line := d.quoteIdent(col.Name) + " " + tSQL
-				if col.PrimaryKey && len(op.TableDef.PrimaryKey) == 1 {
-					line += " PRIMARY KEY"
-					if col.AutoIncrement {
-						line += " AUTOINCREMENT"
-					}
-				} else if col.NotNull {
-					line += " NOT NULL"
-				}
-				parts = append(parts, line)
+func TestNormalizeSQLiteDSN(t *testing.T) {
+	t.Run("in-memory DSNs", func(t *testing.T) {
+		for _, raw := range []string{":memory:", "sqlite://:memory:", "sqlite3://:memory:", "file::memory:?cache=shared"} {
+			got, inMem, err := normalizeSQLiteDSN(raw)
+			if err != nil {
+				t.Fatalf("normalizeSQLiteDSN(%q): %v", raw, err)
 			}
-			stmts = append(stmts, fmt.Sprintf("CREATE TABLE %s (%s);", d.quoteIdent(op.TableDef.Name), strings.Join(parts, ", ")))
-		case mkit.OpCreateIndex:
-			cols := make([]string, len(op.Index.Columns))
-			for i, c := range op.Index.Columns {
-				cols[i] = d.quoteIdent(c)
+			if !inMem {
+				t.Errorf("normalizeSQLiteDSN(%q): expected inMemory=true", raw)
 			}
-			stmts = append(stmts, fmt.Sprintf("CREATE INDEX %s ON %s (%s);", d.quoteIdent(op.Index.Name), d.quoteIdent(op.Table), strings.Join(cols, ", ")))
+			if !strings.Contains(got, "foreign_keys") || !strings.Contains(got, "busy_timeout") {
+				t.Errorf("normalizeSQLiteDSN(%q) = %q: missing default pragmas", raw, got)
+			}
 		}
-	}
-	return stmts, nil
-}
+	})
 
-func (d directSQLiteTestDialect) RenderDown(cl *mkit.Changelog, prev *mkit.Schema) ([]string, error) {
-	steps, err := mkit.StepChangelog(cl, prev)
-	if err != nil {
-		return nil, err
-	}
-	var stmts []string
-	for i := len(steps) - 1; i >= 0; i-- {
-		op := steps[i].Operation
-		switch op.Type {
-		case mkit.OpCreateTable:
-			stmts = append(stmts, fmt.Sprintf("DROP TABLE %s;", d.quoteIdent(op.TableDef.Name)))
-		case mkit.OpCreateIndex:
-			stmts = append(stmts, fmt.Sprintf("DROP INDEX %s;", d.quoteIdent(op.Index.Name)))
+	t.Run("sqlite:// URL schemes and file paths", func(t *testing.T) {
+		cases := []struct {
+			raw        string
+			wantPrefix string
+		}{
+			{"sqlite:///var/data/app.db", "/var/data/app.db?"},
+			{"sqlite://./local.db", "./local.db?"},
+			{"sqlite3:///tmp/app.sqlite3?mode=rwc", "/tmp/app.sqlite3?"},
+			{"file:app.db?cache=shared", "file:app.db?"},
+			{"./plain.db", "./plain.db?"},
 		}
-	}
-	return stmts, nil
-}
+		for _, tc := range cases {
+			got, inMem, err := normalizeSQLiteDSN(tc.raw)
+			if err != nil {
+				t.Fatalf("normalizeSQLiteDSN(%q): %v", tc.raw, err)
+			}
+			if inMem {
+				t.Errorf("normalizeSQLiteDSN(%q): unexpected inMemory=true", tc.raw)
+			}
+			if !strings.HasPrefix(got, tc.wantPrefix) {
+				t.Errorf("normalizeSQLiteDSN(%q) = %q, want prefix %q", tc.raw, got, tc.wantPrefix)
+			}
+			if !strings.Contains(got, "foreign_keys") || !strings.Contains(got, "busy_timeout") {
+				t.Errorf("normalizeSQLiteDSN(%q) = %q: missing default pragmas", tc.raw, got)
+			}
+		}
+	})
 
-type directSQLiteTestProvider struct {
-	directSQLiteTestDialect
-	db *sql.DB
-}
+	t.Run("respects explicit pragma overrides", func(t *testing.T) {
+		got, _, err := normalizeSQLiteDSN("app.db?_pragma=foreign_keys(0)&_pragma=busy_timeout(1000)")
+		if err != nil {
+			t.Fatalf("normalizeSQLiteDSN: %v", err)
+		}
+		if strings.Contains(got, "foreign_keys%281%29") || strings.Contains(got, "foreign_keys(1)") {
+			t.Fatalf("should respect explicit foreign_keys(0), got %q", got)
+		}
+		if strings.Contains(got, "busy_timeout%285000%29") || strings.Contains(got, "busy_timeout(5000)") {
+			t.Fatalf("should respect explicit busy_timeout(1000), got %q", got)
+		}
+	})
 
-func (p *directSQLiteTestProvider) LoadApplied(ctx context.Context) ([]mkit.AppliedRecord, error) {
-	var exists bool
-	if err := p.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'mkit_migrations');`).Scan(&exists); err != nil {
-		return nil, fmt.Errorf("%w: %v", mkit.ErrMigrationFailed, err)
-	}
-	if !exists {
-		return nil, nil
-	}
-	rows, err := p.db.QueryContext(ctx, `SELECT "version", "name", "checksum", "applied_at" FROM "mkit_migrations" ORDER BY "version" ASC;`)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %v", mkit.ErrMigrationFailed, err)
-	}
-	defer rows.Close()
-	var out []mkit.AppliedRecord
-	for rows.Next() {
-		var rec mkit.AppliedRecord
-		var ts string
-		if err := rows.Scan(&rec.Version, &rec.Name, &rec.Checksum, &ts); err != nil {
-			return nil, fmt.Errorf("%w: %v", mkit.ErrMigrationFailed, err)
+	t.Run("invalid inputs never echo raw DSN", func(t *testing.T) {
+		for _, raw := range []string{"", "sqlite://", "sqlite://?mode=rwc", "app.db?bad=%ZZsecretpath"} {
+			_, _, err := normalizeSQLiteDSN(raw)
+			if err == nil {
+				t.Errorf("expected error for %q", raw)
+				continue
+			}
+			if strings.Contains(err.Error(), "secretpath") {
+				t.Errorf("error leaked raw DSN: %v", err)
+			}
 		}
-		if t, err := time.Parse(time.RFC3339Nano, ts); err == nil {
-			rec.AppliedAt = t
-		}
-		out = append(out, rec)
-	}
-	return out, rows.Err()
-}
+	})
 
-func (p *directSQLiteTestProvider) ApplyUp(ctx context.Context, cl *mkit.Changelog, prev *mkit.Schema, rec mkit.AppliedRecord) ([]string, error) {
-	stmts, err := p.RenderUp(cl, prev)
-	if err != nil {
-		return nil, err
-	}
-	tx, err := p.db.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %v", mkit.ErrMigrationFailed, err)
-	}
-	defer func() { _ = tx.Rollback() }()
-	var exists bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'mkit_migrations');`).Scan(&exists); err != nil {
-		return nil, fmt.Errorf("%w: %v", mkit.ErrMigrationFailed, err)
-	}
-	if !exists {
-		if _, err := tx.ExecContext(ctx, `CREATE TABLE "mkit_migrations" ("version" TEXT PRIMARY KEY, "name" TEXT NOT NULL, "checksum" TEXT NOT NULL, "applied_at" TEXT NOT NULL);`); err != nil {
-			return nil, fmt.Errorf("%w: %v", mkit.ErrMigrationFailed, err)
+	t.Run("live openBundledSQLite enables PRAGMA foreign_keys on file with spaces and :memory:", func(t *testing.T) {
+		spacedDir := filepath.Join(t.TempDir(), "dir with spaces")
+		if err := os.MkdirAll(spacedDir, 0o755); err != nil {
+			t.Fatalf("mkdir: %v", err)
 		}
-	}
-	for _, stmt := range stmts {
-		if _, err := tx.ExecContext(ctx, stmt); err != nil {
-			return nil, fmt.Errorf("%w: %v", mkit.ErrMigrationFailed, err)
+		dsns := []string{
+			":memory:",
+			"sqlite://:memory:",
+			filepath.Join(spacedDir, "app.db"),
+			"sqlite://" + filepath.Join(spacedDir, "url_app.db"),
 		}
-	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO "mkit_migrations" ("version", "name", "checksum", "applied_at") VALUES (?, ?, ?, ?);`,
-		rec.Version, rec.Name, rec.Checksum, rec.AppliedAt.UTC().Format(time.RFC3339Nano)); err != nil {
-		return nil, fmt.Errorf("%w: %v", mkit.ErrMigrationFailed, err)
-	}
-	if err := tx.Commit(); err != nil {
-		return nil, fmt.Errorf("%w: %v", mkit.ErrMigrationFailed, err)
-	}
-	return stmts, nil
-}
-
-func (p *directSQLiteTestProvider) ApplyDown(ctx context.Context, cl *mkit.Changelog, prev *mkit.Schema, version string) ([]string, error) {
-	stmts, err := p.RenderDown(cl, prev)
-	if err != nil {
-		return nil, err
-	}
-	tx, err := p.db.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %v", mkit.ErrMigrationFailed, err)
-	}
-	defer func() { _ = tx.Rollback() }()
-	for _, stmt := range stmts {
-		if _, err := tx.ExecContext(ctx, stmt); err != nil {
-			return nil, fmt.Errorf("%w: %v", mkit.ErrMigrationFailed, err)
+		for _, dsn := range dsns {
+			norm, inMem, err := normalizeSQLiteDSN(dsn)
+			if err != nil {
+				t.Fatalf("normalizeSQLiteDSN(%q): %v", dsn, err)
+			}
+			db, err := sql.Open("sqlite", norm)
+			if err != nil {
+				t.Fatalf("sql.Open(%q): %v", dsn, err)
+			}
+			if inMem {
+				db.SetMaxOpenConns(1)
+			}
+			var fk int
+			if err := db.QueryRow("PRAGMA foreign_keys;").Scan(&fk); err != nil {
+				_ = db.Close()
+				t.Fatalf("PRAGMA foreign_keys on %q: %v", dsn, err)
+			}
+			_ = db.Close()
+			if fk != 1 {
+				t.Errorf("PRAGMA foreign_keys on %q = %d, want 1", dsn, fk)
+			}
 		}
-	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM "mkit_migrations" WHERE "version" = ?;`, version); err != nil {
-		return nil, fmt.Errorf("%w: %v", mkit.ErrMigrationFailed, err)
-	}
-	if err := tx.Commit(); err != nil {
-		return nil, fmt.Errorf("%w: %v", mkit.ErrMigrationFailed, err)
-	}
-	return stmts, nil
+	})
 }
 
 func TestCLI_DirectInProcessUpDownStatusAndCheckDB(t *testing.T) {
-	_ = mkit.RegisterDialect(directSQLiteTestDialect{})
-	_ = mkit.RegisterProvider("sqlite_direct_test", func(ctx context.Context, dsn string) (mkit.Provider, func() error, error) {
-		db, err := sql.Open("sqlite3", dsn)
-		if err != nil {
-			return nil, nil, err
-		}
-		if err := db.PingContext(ctx); err != nil {
-			_ = db.Close()
-			return nil, nil, err
-		}
-		return &directSQLiteTestProvider{db: db}, db.Close, nil
-	})
-
 	// 1. Generate changelogs in a Go project, then run direct up/status/down from
-	//    a completely standalone directory with NO go.mod (like a Docker image!).
+	//    a completely standalone directory with NO go.mod (like a Docker image!)
+	//    using cmd/mkit's built-in pure-Go SQLite provider and automatic DSN inference.
 	projDir := setupSampleProject(t)
 	var stdout, stderr bytes.Buffer
 	if err := run([]string{"init", "--dir", "./migrations", "--pkg", "./internal/domain/..."}, projDir, strings.NewReader(""), &stdout, &stderr); err != nil {
@@ -1039,7 +842,7 @@ func TestCLI_DirectInProcessUpDownStatusAndCheckDB(t *testing.T) {
 	}
 
 	dbPath := filepath.Join(containerDir, "prod.db")
-	directArgs := []string{"--dialect", "sqlite_direct_test", "--dsn", dbPath}
+	directArgs := []string{"--dsn", dbPath}
 
 	// Direct status on a fresh DB reports pending and MUST NOT create mkit_migrations.
 	stdout.Reset()
@@ -1056,7 +859,7 @@ func TestCLI_DirectInProcessUpDownStatusAndCheckDB(t *testing.T) {
 	if err := run(append([]string{"down"}, directArgs...), containerDir, strings.NewReader(""), &stdout, &stderr); !errors.Is(err, mkit.ErrNoAppliedMigrations) {
 		t.Fatalf("direct mkit down (fresh DB) = %v, want ErrNoAppliedMigrations", err)
 	}
-	freshDB, err := sql.Open("sqlite3", dbPath)
+	freshDB, err := sql.Open("sqlite", dbPath)
 	if err != nil {
 		t.Fatalf("open fresh sqlite DB: %v", err)
 	}
@@ -1070,7 +873,7 @@ func TestCLI_DirectInProcessUpDownStatusAndCheckDB(t *testing.T) {
 		t.Fatal("status and down must not create mkit_migrations on a fresh database")
 	}
 
-	// Direct up (no --driver-import, no go.mod!).
+	// Direct up (no --provider-import, no --dialect, no go.mod!).
 	stdout.Reset()
 	stderr.Reset()
 	if err := run(append([]string{"up"}, directArgs...), containerDir, strings.NewReader(""), &stdout, &stderr); err != nil {
@@ -1107,9 +910,9 @@ func TestCLI_DirectInProcessUpDownStatusAndCheckDB(t *testing.T) {
 		t.Fatalf("second direct mkit down = %v, want ErrNoAppliedMigrations", err)
 	}
 
-	// 2. Direct `mkit check --db` against projDir with NO --driver-import / --dialect-import!
+	// 2. Direct `mkit check --db` against projDir with NO --provider-import / --dialect!
 	projDB := filepath.Join(projDir, "direct_check.db")
-	projDirectArgs := []string{"--dialect", "sqlite_direct_test", "--dsn", projDB}
+	projDirectArgs := []string{"--dsn", projDB}
 
 	// Before up -> pending migration caught.
 	stdout.Reset()
