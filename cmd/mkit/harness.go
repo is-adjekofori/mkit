@@ -27,6 +27,7 @@ type dbHarnessOptions struct {
 	DialectName    string
 	ProviderImport string
 	Steps          int
+	Force          bool
 	DSN            string // passed strictly via MKIT_DSN env var, never written to disk
 }
 
@@ -201,13 +202,18 @@ func main() {
 	}
 
 	ctx := context.Background()
+	var runOpts []mkit.RunOption
+	if {{ .Force }} {
+		runOpts = append(runOpts, mkit.WithForce())
+	}
+
 	switch {{ printf "%q" .Action }} {
 	case "up":
 		var applied []mkit.AppliedMigration
 		if {{ .Steps }} > 0 {
-			applied, err = runner.UpN(ctx, {{ .Steps }})
+			applied, err = runner.UpN(ctx, {{ .Steps }}, runOpts...)
 		} else {
-			applied, err = runner.Up(ctx)
+			applied, err = runner.Up(ctx, runOpts...)
 		}
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "mkit up: %v\n", err)
@@ -222,7 +228,7 @@ func main() {
 		}
 
 	case "down":
-		rolled, err := runner.Down(ctx, {{ .Steps }})
+		rolled, err := runner.Down(ctx, {{ .Steps }}, runOpts...)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "mkit down: %v\n", err)
 			os.Exit(1)

@@ -367,3 +367,108 @@ func TestRunner_LazyWriteReadOnlyAndErrorPropagation(t *testing.T) {
 		t.Fatalf("CheckDBSync(loadErr) = %v, want ErrMigrationFailed", err)
 	}
 }
+
+func TestRunner_WithForceBypassesChecksumMismatchOnly(t *testing.T) {
+	ctx := context.Background()
+	prov := newMemProvider()
+	dir := t.TempDir()
+
+	v1 := migratorFunc(func(t *mkit.TableBuilder) {
+		t.TableName("users")
+		t.Int64Column("id").PrimaryKey().AutoIncrement(false)
+		t.StringColumn("email").NotNull()
+	})
+	v2 := migratorFunc(func(t *mkit.TableBuilder) {
+		t.TableName("users")
+		t.Int64Column("id").PrimaryKey().AutoIncrement(false)
+		t.StringColumn("email").NotNull()
+		t.StringColumn("bio")
+	})
+	v3 := migratorFunc(func(t *mkit.TableBuilder) {
+		t.TableName("users")
+		t.Int64Column("id").PrimaryKey().AutoIncrement(false)
+		t.StringColumn("email").NotNull()
+		t.StringColumn("bio")
+		t.StringColumn("phone")
+	})
+
+	if _, err := mkit.Generate(dir, "init", []mkit.Migrator{v1}, nil, mkit.GenerateOptions{}); err != nil {
+		t.Fatalf("Generate v1: %v", err)
+	}
+	if _, err := mkit.Generate(dir, "add_bio", []mkit.Migrator{v2}, nil, mkit.GenerateOptions{}); err != nil {
+		t.Fatalf("Generate v2: %v", err)
+	}
+	if _, err := mkit.Generate(dir, "add_phone", []mkit.Migrator{v3}, nil, mkit.GenerateOptions{}); err != nil {
+		t.Fatalf("Generate v3: %v", err)
+	}
+
+	runner, err := mkit.NewRunner(prov, dir)
+	if err != nil {
+		t.Fatalf("NewRunner: %v", err)
+	}
+
+	// Apply 0001 only, then tamper with 0001 on disk.
+	if _, err := runner.UpN(ctx, 1); err != nil {
+		t.Fatalf("UpN(1): %v", err)
+	}
+	mig1Path := filepath.Join(dir, "0001_init.yml")
+	origBytes, err := os.ReadFile(mig1Path)
+	if err != nil {
+		t.Fatalf("read 0001: %v", err)
+	}
+	if err := os.WriteFile(mig1Path, append(origBytes, []byte("# edited after apply\n")...), 0o644); err != nil {
+		t.Fatalf("tamper 0001: %v", err)
+	}
+
+	// Without WithForce: Up, UpN, and Down all reject with ErrChecksumMismatch.
+	if _, err := runner.Up(ctx); !errors.Is(err, mkit.ErrChecksumMismatch) {
+		t.Fatalf("Up without WithForce = %v, want ErrChecksumMismatch", err)
+	}
+	if _, err := runner.UpN(ctx, 1); !errors.Is(err, mkit.ErrChecksumMismatch) {
+		t.Fatalf("UpN without WithForce = %v, want ErrChecksumMismatch", err)
+	}
+	if _, err := runner.Down(ctx, 1); !errors.Is(err, mkit.ErrChecksumMismatch) {
+		t.Fatalf("Down without WithForce = %v, want ErrChecksumMismatch", err)
+	}
+
+	// WithForce on UpN applies 0002 despite 0001's checksum mismatch.
+	applied2, err := runner.UpN(ctx, 1, mkit.WithForce())
+	if err != nil || len(applied2) != 1 || applied2[0].Version != "0002" {
+		t.Fatalf("UpN(1, WithForce()) = (%+v, %v), want [0002]", applied2, err)
+	}
+
+	// WithForce on Up applies remaining 0003.
+	applied3, err := runner.Up(ctx, mkit.WithForce())
+	if err != nil || len(applied3) != 1 || applied3[0].Version != "0003" {
+		t.Fatalf("Up(WithForce()) = (%+v, %v), want [0003]", applied3, err)
+	}
+
+	// Status still honestly reports StateChecksumMismatch on 0001.
+	statuses, err := runner.Status(ctx)
+	if err != nil || statuses[0].State != mkit.StateChecksumMismatch {
+		t.Fatalf("expected 0001 StateChecksumMismatch in Status, got %+v, %v", statuses, err)
+	}
+
+	// WithForce on Down rolls back all 3 migrations (clearing the mismatched 0001 row).
+	rolled, err := runner.Down(ctx, 3, mkit.WithForce())
+	if err != nil || len(rolled) != 3 {
+		t.Fatalf("Down(3, WithForce()) = (%+v, %v), want 3 rolled back", rolled, err)
+	}
+
+	// Subsequent normal Up (without WithForce) now succeeds with the new checksum for 0001!
+	reapplied, err := runner.Up(ctx)
+	if err != nil || len(reapplied) != 3 {
+		t.Fatalf("Up after forced rollback = (%+v, %v), want 3 applied", reapplied, err)
+	}
+
+	// WithForce must NOT bypass ErrMissingChangelog.
+	if err := os.Remove(mig1Path); err != nil {
+		t.Fatalf("remove 0001: %v", err)
+	}
+	if _, err := runner.Up(ctx, mkit.WithForce()); !errors.Is(err, mkit.ErrMissingChangelog) {
+		t.Fatalf("Up(WithForce()) with missing file = %v, want ErrMissingChangelog", err)
+	}
+	if _, err := runner.Down(ctx, 1, mkit.WithForce()); !errors.Is(err, mkit.ErrMissingChangelog) {
+		t.Fatalf("Down(WithForce()) with missing file = %v, want ErrMissingChangelog", err)
+	}
+}

@@ -16,7 +16,7 @@ description: >-
 
 1. **Declare current state only in Go.** Domain models implement `mkit.Migrator` (`Migrate(t *mkit.TableBuilder)`). Never write imperative drop/rename steps in Go code.
 2. **Changelogs are upward-only YAML.** `mkit` stores numbered `.yml` changelogs (no `.sql` files on disk) and renders upward SQL and inferred rollback SQL on the fly.
-3. **Never edit an already-applied YAML changelog.** Applied files are verified by SHA-256 checksum (`ErrChecksumMismatch`). To fix or evolve a schema after applying, update the Go `Migrator` model and run `mkit generate <name>`.
+3. **Never edit an already-applied YAML changelog.** Applied files are verified by SHA-256 checksum (`ErrChecksumMismatch`). To fix or evolve a schema after applying, update the Go `Migrator` model and run `mkit generate <name>` (if recovery from an edited applied file is explicitly needed, `mkit down --force` / `mkit up --force` or `mkit.WithForce()` bypasses checksum verification without bypassing missing-file or out-of-order checks).
 4. **Keep models and unapplied changelogs aligned.** If you hand-edit an *unapplied* YAML changelog in a way that changes the resulting schema, make the matching edit in the Go `Migrator` model or `mkit check` will report drift.
 5. **Columns are nullable by default.** Always call `.NotNull()` or `.PrimaryKey()` when a column must be `NOT NULL`.
 

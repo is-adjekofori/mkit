@@ -567,7 +567,7 @@ func TestCLI_BundledProvidersDirectResolution(t *testing.T) {
 
 	// Directory with NO go.mod at all — built-in postgres, mysql, and sqlite resolve directly in-process!
 	standaloneDir := t.TempDir()
-	plan, err := resolveDBExecution(standaloneDir, "up", 0, dbFlags{
+	plan, err := resolveDBExecution(standaloneDir, "up", 0, false, dbFlags{
 		dsn: "postgres://user:pass@localhost:5432/app?sslmode=disable",
 	})
 	if err != nil {
@@ -580,7 +580,7 @@ func TestCLI_BundledProvidersDirectResolution(t *testing.T) {
 		t.Fatalf("got dialect=%q, want postgres", plan.Direct.DialectName)
 	}
 
-	mysqlPlan, err := resolveDBExecution(standaloneDir, "up", 0, dbFlags{
+	mysqlPlan, err := resolveDBExecution(standaloneDir, "up", 0, false, dbFlags{
 		dsn: "mysql://user:pass@localhost:3306/app",
 	})
 	if err != nil {
@@ -593,7 +593,7 @@ func TestCLI_BundledProvidersDirectResolution(t *testing.T) {
 		t.Fatalf("got dialect=%q, want mysql", mysqlPlan.Direct.DialectName)
 	}
 
-	sqlitePlan, err := resolveDBExecution(standaloneDir, "up", 0, dbFlags{
+	sqlitePlan, err := resolveDBExecution(standaloneDir, "up", 0, true, dbFlags{
 		dsn: filepath.Join(standaloneDir, "app.db"),
 	})
 	if err != nil {
@@ -602,12 +602,12 @@ func TestCLI_BundledProvidersDirectResolution(t *testing.T) {
 	if sqlitePlan.UseHarness {
 		t.Fatal("expected UseHarness=false for built-in sqlite without custom provider_import")
 	}
-	if sqlitePlan.Direct.DialectName != "sqlite" {
-		t.Fatalf("got dialect=%q, want sqlite", sqlitePlan.Direct.DialectName)
+	if sqlitePlan.Direct.DialectName != "sqlite" || !sqlitePlan.Direct.Force {
+		t.Fatalf("got dialect=%q force=%v, want sqlite true", sqlitePlan.Direct.DialectName, sqlitePlan.Direct.Force)
 	}
 
 	// Unregistered provider without --provider-import fails clearly.
-	if _, err := resolveDBExecution(standaloneDir, "up", 0, dbFlags{
+	if _, err := resolveDBExecution(standaloneDir, "up", 0, false, dbFlags{
 		dsn:     "oracle://localhost/app",
 		dialect: "oracle",
 	}); err == nil || !strings.Contains(err.Error(), "not built into cmd/mkit") {
@@ -616,14 +616,14 @@ func TestCLI_BundledProvidersDirectResolution(t *testing.T) {
 
 	// Passing an explicit --provider-import switches to the custom harness fallback.
 	projDir := setupSampleProject(t)
-	plan, err = resolveDBExecution(projDir, "up", 0, dbFlags{
+	plan, err = resolveDBExecution(projDir, "up", 0, true, dbFlags{
 		dsn:            filepath.Join(projDir, "app.db"),
 		providerImport: "example.com/sampleapp/internal/sqliteprovider",
 	})
 	if err != nil {
 		t.Fatalf("resolveDBExecution(custom provider_import): %v", err)
 	}
-	if !plan.UseHarness || plan.Harness.DialectName != "sqlite" || plan.Harness.ProviderImport != "example.com/sampleapp/internal/sqliteprovider" {
+	if !plan.UseHarness || plan.Harness.DialectName != "sqlite" || !plan.Harness.Force || plan.Harness.ProviderImport != "example.com/sampleapp/internal/sqliteprovider" {
 		t.Fatalf("unexpected custom harness plan: %+v", plan)
 	}
 }
@@ -1086,5 +1086,152 @@ operations:
 	}
 	if !strings.Contains(stdout.String(), "-- IRREVERSIBLE:") {
 		t.Fatalf("expected -- IRREVERSIBLE: notice in preview 0003 --down:\n%s", stdout.String())
+	}
+}
+
+func TestCLI_UpAndDownForceBypassChecksum(t *testing.T) {
+	// 1. Direct in-process SQLite mode (no go.mod).
+	workDir := t.TempDir()
+	migDir := filepath.Join(workDir, "migrations")
+	if err := os.MkdirAll(migDir, 0o755); err != nil {
+		t.Fatalf("mkdir migrations: %v", err)
+	}
+
+	mig1Path := filepath.Join(migDir, "0001_init.yml")
+	mig1YAML := `version: 1
+name: init
+operations:
+  - type: create_table
+    table: users
+    table_def:
+      name: users
+      columns:
+        - name: id
+          type: int64
+          primary_key: true
+          auto_increment: true
+          not_null: true
+        - name: email
+          type: string
+          not_null: true
+`
+	mig2Path := filepath.Join(migDir, "0002_add_bio.yml")
+	mig2YAML := `version: 1
+name: add_bio
+operations:
+  - type: add_column
+    table: users
+    column:
+      name: bio
+      type: string
+`
+	if err := os.WriteFile(mig1Path, []byte(mig1YAML), 0o644); err != nil {
+		t.Fatalf("write 0001: %v", err)
+	}
+	if err := os.WriteFile(mig2Path, []byte(mig2YAML), 0o644); err != nil {
+		t.Fatalf("write 0002: %v", err)
+	}
+
+	dbPath := filepath.Join(workDir, "force.db")
+	var stdout, stderr bytes.Buffer
+
+	// Apply 0001 only.
+	if err := run([]string{"up", "--steps", "1", "--dsn", dbPath}, workDir, strings.NewReader(""), &stdout, &stderr); err != nil {
+		t.Fatalf("initial up --steps 1: %v\nstderr: %s", err, stderr.String())
+	}
+
+	// Tamper with applied 0001_init.yml.
+	if err := os.WriteFile(mig1Path, []byte(mig1YAML+"# modified after apply\n"), 0o644); err != nil {
+		t.Fatalf("tamper 0001: %v", err)
+	}
+
+	// Normal up & down fail with ErrChecksumMismatch.
+	stdout.Reset()
+	stderr.Reset()
+	if err := run([]string{"up", "--dsn", dbPath}, workDir, strings.NewReader(""), &stdout, &stderr); !errors.Is(err, mkit.ErrChecksumMismatch) {
+		t.Fatalf("up without --force = %v, want ErrChecksumMismatch", err)
+	}
+	stdout.Reset()
+	stderr.Reset()
+	if err := run([]string{"down", "--dsn", dbPath}, workDir, strings.NewReader(""), &stdout, &stderr); !errors.Is(err, mkit.ErrChecksumMismatch) {
+		t.Fatalf("down without --force = %v, want ErrChecksumMismatch", err)
+	}
+
+	// `mkit up --force` succeeds and applies 0002.
+	stdout.Reset()
+	stderr.Reset()
+	if err := run([]string{"up", "--force", "--dsn", dbPath}, workDir, strings.NewReader(""), &stdout, &stderr); err != nil {
+		t.Fatalf("up --force failed: %v\nstderr: %s", err, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "Applied 0002_add_bio") {
+		t.Fatalf("unexpected up --force output:\n%s", stdout.String())
+	}
+
+	// `mkit down --force 2` (flag BEFORE positional step count) rolls back both 0002 and 0001.
+	stdout.Reset()
+	stderr.Reset()
+	if err := run([]string{"down", "--force", "2", "--dsn", dbPath}, workDir, strings.NewReader(""), &stdout, &stderr); err != nil {
+		t.Fatalf("down --force 2 failed: %v\nstderr: %s", err, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "Rolled back 0002_add_bio") || !strings.Contains(stdout.String(), "Rolled back 0001_init") {
+		t.Fatalf("unexpected down --force 2 output:\n%s", stdout.String())
+	}
+
+	// Re-applying without --force now works cleanly (mismatched row was deleted by rollback).
+	stdout.Reset()
+	stderr.Reset()
+	if err := run([]string{"up", "--dsn", dbPath}, workDir, strings.NewReader(""), &stdout, &stderr); err != nil {
+		t.Fatalf("up after forced rollback failed: %v\nstderr: %s", err, stderr.String())
+	}
+
+	// Also verify positional step BEFORE --force (`mkit down 1 --force`).
+	if err := os.WriteFile(mig1Path, []byte(mig1YAML+"# modified again\n"), 0o644); err != nil {
+		t.Fatalf("tamper 0001 again: %v", err)
+	}
+	stdout.Reset()
+	stderr.Reset()
+	if err := run([]string{"down", "1", "--force", "--dsn", dbPath}, workDir, strings.NewReader(""), &stdout, &stderr); err != nil {
+		t.Fatalf("down 1 --force failed: %v\nstderr: %s", err, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "Rolled back 0002_add_bio") {
+		t.Fatalf("unexpected down 1 --force output:\n%s", stdout.String())
+	}
+
+	// 2. Custom --provider-import harness mode also forwards --force for up and down.
+	projDir := setupSampleProject(t)
+	if err := run([]string{"init", "--dir", "./migrations", "--pkg", "./internal/domain/..."}, projDir, strings.NewReader(""), &stdout, &stderr); err != nil {
+		t.Fatalf("init projDir: %v", err)
+	}
+	if err := run([]string{"generate", "init"}, projDir, strings.NewReader(""), &stdout, &stderr); err != nil {
+		t.Fatalf("generate projDir: %v", err)
+	}
+	projDB := filepath.Join(projDir, "harness_force.db")
+	harnessArgs := []string{"--dsn", projDB, "--provider-import", "example.com/sampleapp/internal/sqliteprovider"}
+
+	if err := run(append([]string{"up"}, harnessArgs...), projDir, strings.NewReader(""), &stdout, &stderr); err != nil {
+		t.Fatalf("harness up: %v\nstderr: %s", err, stderr.String())
+	}
+	projMig1 := filepath.Join(projDir, "migrations", "0001_init.yml")
+	origProjMig1, err := os.ReadFile(projMig1)
+	if err != nil {
+		t.Fatalf("read proj 0001: %v", err)
+	}
+	if err := os.WriteFile(projMig1, append(origProjMig1, []byte("# edited\n")...), 0o644); err != nil {
+		t.Fatalf("tamper proj 0001: %v", err)
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	if err := run(append([]string{"down"}, harnessArgs...), projDir, strings.NewReader(""), &stdout, &stderr); err == nil {
+		t.Fatal("expected harness down without --force to fail on checksum mismatch")
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	if err := run(append([]string{"down", "--force"}, harnessArgs...), projDir, strings.NewReader(""), &stdout, &stderr); err != nil {
+		t.Fatalf("harness down --force failed: %v\nstderr: %s", err, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "Rolled back 0001_init") {
+		t.Fatalf("unexpected harness down --force output:\n%s", stdout.String())
 	}
 }

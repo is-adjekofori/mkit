@@ -104,9 +104,9 @@ migFS, err := fs.Sub(migrationsFS, "migrations")
 runner, err := mkit.NewRunnerFS(provider, migFS, models.User{}, models.Post{})
 // Optional chaining: runner.Register(models.Comment{})
 
-applied, err := runner.Up(ctx)       // apply all pending migrations
-applied, err := runner.UpN(ctx, 1)   // apply at most N pending migrations
-rolled, err  := runner.Down(ctx, 1)  // roll back last N applied migrations
+applied, err := runner.Up(ctx)       // apply all pending migrations (pass mkit.WithForce() to bypass checksum mismatches)
+applied, err := runner.UpN(ctx, 1)   // apply at most N pending migrations (accepts ...mkit.RunOption)
+rolled, err  := runner.Down(ctx, 1)  // roll back last N applied migrations (accepts ...mkit.RunOption)
 rows, err    := runner.Status(ctx)   // read-only status (applied/pending/checksum_mismatch/missing_file)
 prev, err    := runner.Preview("0001") // offline UP + DOWN SQL for version "0001"
 

@@ -455,8 +455,8 @@ Raw DSNs are never printed in error messages or written to temporary harness fil
 | `mkit generate <name>`   | Diff models against changelogs and write next YAML file (`--empty` creates a `raw_sql` template; aliases: `gen`, `diff`) | No               | Yes (unless `--empty`) |
 | `mkit preview <version>` | Print rendered UP SQL (`--down` also prints inferred DOWN SQL)                   | No               | No              |
 | `mkit check`             | Verify Go models match stored YAML changelogs (non-zero exit on drift)           | Only with `--db` | Yes             |
-| `mkit up`                | Apply pending YAML changelogs (`--steps N` to limit)                             | Yes              | No              |
-| `mkit down [steps]`      | Roll back last `N` applied migrations (default `1`)                              | Yes              | No              |
+| `mkit up`                | Apply pending YAML changelogs (`--steps N` to limit, `--force` to bypass checksum mismatches) | Yes              | No              |
+| `mkit down [steps]`      | Roll back last `N` applied migrations (default `1`, `--force` to bypass checksum mismatches)  | Yes              | No              |
 | `mkit status`            | Print `VERSION / NAME / STATE / APPLIED AT` table                                | Yes (read-only)  | No              |
 
 ### Common CLI Workflows
@@ -476,6 +476,10 @@ mkit up --steps 1
 
 # Roll back the last 2 migrations
 mkit down 2
+
+# Bypass checksum mismatch failures for already-applied migrations (use carefully)
+mkit down --force
+mkit up --force
 
 # Use a non-default config file or migrations directory
 mkit status --config ./configs/mkit.yml --dir ./db/migrations
@@ -547,7 +551,8 @@ func main() {
 	// You can also register additional models later:
 	// runner.Register(models.Comment{})
 
-	// 3. Apply all pending migrations (or use runner.UpN(ctx, 1) / runner.Down(ctx, 1)).
+	// 3. Apply all pending migrations (or use runner.UpN(ctx, 1) / runner.Down(ctx, 1);
+	//    pass mkit.WithForce() to bypass ErrChecksumMismatch on already-applied files).
 	applied, err := runner.Up(ctx)
 	if err != nil {
 		log.Fatal(err)

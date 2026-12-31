@@ -82,11 +82,13 @@ Verify Go models match stored YAML changelogs (exits non-zero on drift).
 ### `mkit up`
 Apply pending YAML changelogs in version order.
 - `--steps N` — max pending migrations to apply (`0` = all)
+- `--force` — bypass checksum verification failures (`ErrChecksumMismatch`) for already-applied migrations (missing files and out-of-order history still fail)
 - DB flags: `--config`, `--dir`, `--dialect`, `--provider-import`, `--dsn`, `--dsn-env`
 
 ### `mkit down [steps]`
 Roll back the last `steps` applied migrations in reverse order (default `1`).
 - Note: `steps` is a **positional** positive integer (`mkit down 2`), not a `--steps` flag.
+- `--force` — bypass checksum verification failures (`ErrChecksumMismatch`) for already-applied migrations
 - Fails with `ErrNoAppliedMigrations` when zero migrations are applied.
 - DB flags: `--config`, `--dir`, `--dialect`, `--provider-import`, `--dsn`, `--dsn-env`
 

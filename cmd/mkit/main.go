@@ -416,7 +416,7 @@ func runCheck(args []string, workDir string, stdout, stderr io.Writer) error {
 		}, strings.NewReader(""), stdout, stderr)
 	}
 
-	plan, err := resolveDBExecution(workDir, "check", 0, f)
+	plan, err := resolveDBExecution(workDir, "check", 0, false, f)
 	if err != nil {
 		return err
 	}
@@ -463,6 +463,7 @@ func runUp(args []string, workDir string, stdout, stderr io.Writer) error {
 	var (
 		f     dbFlags
 		steps = fs.Int("steps", 0, "Maximum number of pending migrations to apply (0 = all)")
+		force = fs.Bool("force", false, "Bypass checksum verification failures for already-applied migrations")
 	)
 	registerDBFlags(fs, &f)
 	if err := fs.Parse(reorderFlagsBeforePositional(args, dbValueFlags)); err != nil {
@@ -472,7 +473,7 @@ func runUp(args []string, workDir string, stdout, stderr io.Writer) error {
 		return errors.New("steps must be >= 0")
 	}
 
-	plan, err := resolveDBExecution(workDir, "up", *steps, f)
+	plan, err := resolveDBExecution(workDir, "up", *steps, *force, f)
 	if err != nil {
 		return err
 	}
@@ -486,7 +487,10 @@ func runDown(args []string, workDir string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("down", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 
-	var f dbFlags
+	var (
+		f     dbFlags
+		force = fs.Bool("force", false, "Bypass checksum verification failures for already-applied migrations")
+	)
 	registerDBFlags(fs, &f)
 	if err := fs.Parse(reorderFlagsBeforePositional(args, dbValueFlags)); err != nil {
 		return err
@@ -504,7 +508,7 @@ func runDown(args []string, workDir string, stdout, stderr io.Writer) error {
 		steps = n
 	}
 
-	plan, err := resolveDBExecution(workDir, "down", steps, f)
+	plan, err := resolveDBExecution(workDir, "down", steps, *force, f)
 	if err != nil {
 		return err
 	}
@@ -524,7 +528,7 @@ func runStatus(args []string, workDir string, stdout, stderr io.Writer) error {
 		return err
 	}
 
-	plan, err := resolveDBExecution(workDir, "status", 0, f)
+	plan, err := resolveDBExecution(workDir, "status", 0, false, f)
 	if err != nil {
 		return err
 	}

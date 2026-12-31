@@ -245,6 +245,7 @@ type directDBOptions struct {
 	MigrationsDir string
 	DialectName   string
 	Steps         int
+	Force         bool
 	DSN           string
 }
 
@@ -265,7 +266,7 @@ func (emptyFS) ReadDir(name string) ([]fs.DirEntry, error) {
 	return nil, fs.ErrNotExist
 }
 
-func resolveDBExecution(workDir, action string, steps int, f dbFlags) (*dbExecutionPlan, error) {
+func resolveDBExecution(workDir, action string, steps int, force bool, f dbFlags) (*dbExecutionPlan, error) {
 	cfg, err := loadConfig(workDir, f.cfgPath, f.cfgPath != "")
 	if err != nil {
 		return nil, err
@@ -312,6 +313,7 @@ func resolveDBExecution(workDir, action string, steps int, f dbFlags) (*dbExecut
 				MigrationsDir: migDir,
 				DialectName:   dialectName,
 				Steps:         steps,
+				Force:         force,
 				DSN:           dsn,
 			},
 		}, nil
@@ -333,6 +335,7 @@ func resolveDBExecution(workDir, action string, steps int, f dbFlags) (*dbExecut
 			DialectName:    dialectName,
 			ProviderImport: cfg.ProviderImport,
 			Steps:          steps,
+			Force:          force,
 			DSN:            dsn,
 		},
 	}, nil
@@ -379,13 +382,18 @@ func runDirectDB(opts directDBOptions, stdout io.Writer) error {
 	}
 
 	ctx := context.Background()
+	var runOpts []mkit.RunOption
+	if opts.Force {
+		runOpts = append(runOpts, mkit.WithForce())
+	}
+
 	switch opts.Action {
 	case "up":
 		var applied []mkit.AppliedMigration
 		if opts.Steps > 0 {
-			applied, err = runner.UpN(ctx, opts.Steps)
+			applied, err = runner.UpN(ctx, opts.Steps, runOpts...)
 		} else {
-			applied, err = runner.Up(ctx)
+			applied, err = runner.Up(ctx, runOpts...)
 		}
 		if err != nil {
 			return err
@@ -400,7 +408,7 @@ func runDirectDB(opts directDBOptions, stdout io.Writer) error {
 		return nil
 
 	case "down":
-		rolled, err := runner.Down(ctx, opts.Steps)
+		rolled, err := runner.Down(ctx, opts.Steps, runOpts...)
 		if err != nil {
 			return err
 		}

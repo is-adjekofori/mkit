@@ -87,22 +87,52 @@ func (r *Runner) Register(models ...Migrator) *Runner {
 	return r
 }
 
+// RunOption configures a single [Runner.Up], [Runner.UpN], or [Runner.Down]
+// invocation.
+type RunOption func(*runConfig)
+
+type runConfig struct {
+	force bool
+}
+
+func resolveRunConfig(opts []RunOption) runConfig {
+	var cfg runConfig
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
+	}
+	return cfg
+}
+
+// WithForce bypasses checksum verification failures ([ErrChecksumMismatch]) for
+// already-applied changelogs during a single [Runner.Up], [Runner.UpN], or
+// [Runner.Down] call. Missing changelog files ([ErrMissingChangelog]) and
+// out-of-order migration history ([ErrMigrationFailed]) are still rejected.
+func WithForce() RunOption {
+	return func(c *runConfig) {
+		c.force = true
+	}
+}
+
 // Up applies all pending YAML changelogs in version order via [Provider.ApplyUp].
 // If no pending changelogs exist, Up returns (nil, nil) without calling ApplyUp.
-func (r *Runner) Up(ctx context.Context) ([]AppliedMigration, error) {
-	return r.up(ctx, -1)
+// Pass [WithForce] to bypass [ErrChecksumMismatch] on already-applied files.
+func (r *Runner) Up(ctx context.Context, opts ...RunOption) ([]AppliedMigration, error) {
+	return r.up(ctx, -1, resolveRunConfig(opts))
 }
 
 // UpN applies at most steps pending YAML changelogs in version order.
-func (r *Runner) UpN(ctx context.Context, steps int) ([]AppliedMigration, error) {
+// Pass [WithForce] to bypass [ErrChecksumMismatch] on already-applied files.
+func (r *Runner) UpN(ctx context.Context, steps int, opts ...RunOption) ([]AppliedMigration, error) {
 	if steps <= 0 {
 		return nil, fmt.Errorf("%w: steps must be greater than 0", ErrInvalidOperation)
 	}
-	return r.up(ctx, steps)
+	return r.up(ctx, steps, resolveRunConfig(opts))
 }
 
-func (r *Runner) up(ctx context.Context, limit int) ([]AppliedMigration, error) {
-	files, appliedCount, err := r.loadVerifiedHistory(ctx)
+func (r *Runner) up(ctx context.Context, limit int, cfg runConfig) ([]AppliedMigration, error) {
+	files, appliedCount, err := r.loadVerifiedHistory(ctx, cfg.force)
 	if err != nil {
 		return nil, err
 	}
@@ -157,12 +187,14 @@ func (r *Runner) up(ctx context.Context, limit int) ([]AppliedMigration, error) 
 // Down rolls back the last steps applied migrations in reverse order via
 // [Provider.ApplyDown]. If no migrations have been applied, Down returns
 // [ErrNoAppliedMigrations] without calling ApplyDown.
-func (r *Runner) Down(ctx context.Context, steps int) ([]AppliedMigration, error) {
+// Pass [WithForce] to bypass [ErrChecksumMismatch] on already-applied files.
+func (r *Runner) Down(ctx context.Context, steps int, opts ...RunOption) ([]AppliedMigration, error) {
 	if steps <= 0 {
 		return nil, fmt.Errorf("%w: steps must be greater than 0", ErrInvalidOperation)
 	}
 
-	files, appliedCount, err := r.loadVerifiedHistory(ctx)
+	cfg := resolveRunConfig(opts)
+	files, appliedCount, err := r.loadVerifiedHistory(ctx, cfg.force)
 	if err != nil {
 		return nil, err
 	}
@@ -287,7 +319,7 @@ func (r *Runner) loadApplied(ctx context.Context) ([]AppliedRecord, error) {
 	return out, nil
 }
 
-func (r *Runner) loadVerifiedHistory(ctx context.Context) (files []*ChangelogFile, appliedCount int, err error) {
+func (r *Runner) loadVerifiedHistory(ctx context.Context, ignoreChecksum bool) (files []*ChangelogFile, appliedCount int, err error) {
 	files, err = LoadChangelogs(r.fsys)
 	if err != nil {
 		return nil, 0, err
@@ -308,7 +340,7 @@ func (r *Runner) loadVerifiedHistory(ctx context.Context) (files []*ChangelogFil
 		if !ok {
 			return nil, 0, fmt.Errorf("%w: applied version %q (%s) is not present in changelog filesystem", ErrMissingChangelog, rec.Version, rec.Name)
 		}
-		if f.Checksum != rec.Checksum {
+		if !ignoreChecksum && f.Checksum != rec.Checksum {
 			return nil, 0, fmt.Errorf("%w: version %q (%s) changed after being applied", ErrChecksumMismatch, rec.Version, rec.Name)
 		}
 		appliedByVer[rec.Version] = rec
