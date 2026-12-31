@@ -162,25 +162,25 @@ func TestRunner_UpDownStatusPreviewAndChecksumGuard(t *testing.T) {
 	prov := newMemProvider()
 	dir := t.TempDir()
 
-	v1 := migratorFunc(func(t *mkit.TableBuilder) {
+	v1 := func(t *mkit.TableBuilder) {
 		t.TableName("users")
 		t.Int64Column("id").PrimaryKey().AutoIncrement(false)
 		t.StringColumn("email").NotNull()
 		t.StringColumn("bio")
-	})
-	v2 := migratorFunc(func(t *mkit.TableBuilder) {
+	}
+	v2 := func(t *mkit.TableBuilder) {
 		t.TableName("users")
 		t.Int64Column("id").PrimaryKey().AutoIncrement(false)
 		t.StringColumn("email").NotNull().Index()
 		t.StringColumn("about")
-	})
-	v3 := migratorFunc(func(t *mkit.TableBuilder) {
+	}
+	v3 := func(t *mkit.TableBuilder) {
 		t.TableName("users")
 		t.Int64Column("id").PrimaryKey().AutoIncrement(false)
 		t.StringColumn("email").NotNull().Index()
 		t.StringColumn("about")
 		t.StringColumn("phone").Default("'unknown'")
-	})
+	}
 
 	if _, err := mkit.Generate(dir, "init", []mkit.Migrator{v1}, nil, mkit.GenerateOptions{}); err != nil {
 		t.Fatalf("Generate v1: %v", err)
@@ -318,11 +318,11 @@ func TestRunner_LazyWriteReadOnlyAndErrorPropagation(t *testing.T) {
 	}
 
 	// 2. Add a changelog: Status and Down still do not mutate provider state.
-	v1 := migratorFunc(func(t *mkit.TableBuilder) {
+	v1 := func(t *mkit.TableBuilder) {
 		t.TableName("users")
 		t.Int64Column("id").PrimaryKey().AutoIncrement(false)
 		t.StringColumn("email").NotNull()
-	})
+	}
 	if _, err := mkit.Generate(dir, "init", []mkit.Migrator{v1}, nil, mkit.GenerateOptions{}); err != nil {
 		t.Fatalf("Generate: %v", err)
 	}
@@ -373,24 +373,24 @@ func TestRunner_WithForceBypassesChecksumMismatchOnly(t *testing.T) {
 	prov := newMemProvider()
 	dir := t.TempDir()
 
-	v1 := migratorFunc(func(t *mkit.TableBuilder) {
+	v1 := func(t *mkit.TableBuilder) {
 		t.TableName("users")
 		t.Int64Column("id").PrimaryKey().AutoIncrement(false)
 		t.StringColumn("email").NotNull()
-	})
-	v2 := migratorFunc(func(t *mkit.TableBuilder) {
+	}
+	v2 := func(t *mkit.TableBuilder) {
 		t.TableName("users")
 		t.Int64Column("id").PrimaryKey().AutoIncrement(false)
 		t.StringColumn("email").NotNull()
 		t.StringColumn("bio")
-	})
-	v3 := migratorFunc(func(t *mkit.TableBuilder) {
+	}
+	v3 := func(t *mkit.TableBuilder) {
 		t.TableName("users")
 		t.Int64Column("id").PrimaryKey().AutoIncrement(false)
 		t.StringColumn("email").NotNull()
 		t.StringColumn("bio")
 		t.StringColumn("phone")
-	})
+	}
 
 	if _, err := mkit.Generate(dir, "init", []mkit.Migrator{v1}, nil, mkit.GenerateOptions{}); err != nil {
 		t.Fatalf("Generate v1: %v", err)

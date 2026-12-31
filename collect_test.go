@@ -9,14 +9,7 @@ import (
 	"github.com/is-adjekofori/mkit"
 )
 
-// migratorFunc adapts a plain function to mkit.Migrator for concise table-driven tests.
-type migratorFunc func(t *mkit.TableBuilder)
-
-func (fn migratorFunc) Migrate(t *mkit.TableBuilder) { fn(t) }
-
-type sampleUser struct{}
-
-func (sampleUser) Migrate(t *mkit.TableBuilder) {
+func sampleUser(t *mkit.TableBuilder) {
 	t.TableName("users")
 	t.Int64Column("id").PrimaryKey().AutoIncrement(false)
 	t.StringColumn("email").NotNull().Unique().MaxLen(255)
@@ -35,9 +28,7 @@ func (sampleUser) Migrate(t *mkit.TableBuilder) {
 	t.Check("chk_users_login_nonneg", "login_count >= 0")
 }
 
-type sampleJob struct{}
-
-func (*sampleJob) Migrate(t *mkit.TableBuilder) {
+func sampleJob(t *mkit.TableBuilder) {
 	// Deliberately declare columns before TableName to verify order independence.
 	t.Int64Column("id").PrimaryKey().AutoIncrement(false)
 	t.Int64Column("client_id").NotNull().Index().References("users", "id").OnDelete(mkit.Cascade).OnUpdate(mkit.NoAction)
@@ -49,16 +40,14 @@ func (*sampleJob) Migrate(t *mkit.TableBuilder) {
 	t.TableName("jobs")
 }
 
-type sampleInvoice struct{}
-
-func (sampleInvoice) Migrate(t *mkit.TableBuilder) {
+func sampleInvoice(t *mkit.TableBuilder) {
 	t.TableName("invoices")
 	t.Int64Column("id").PrimaryKey().AutoIncrement(false)
 	t.Int64Column("job_id").NotNull().References("jobs", "id").OnDelete(mkit.Restrict)
 }
 
 func TestCollect_AllColumnTypesAndDefaults(t *testing.T) {
-	schema, err := mkit.Collect(sampleUser{})
+	schema, err := mkit.Collect(sampleUser)
 	if err != nil {
 		t.Fatalf("Collect failed: %v", err)
 	}
@@ -143,7 +132,7 @@ func TestCollect_AllColumnTypesAndDefaults(t *testing.T) {
 
 func TestCollect_ForeignKeysAndTopologicalOrder(t *testing.T) {
 	// Register grandchild before child before parent to verify topological ordering.
-	schema, err := mkit.Collect(sampleInvoice{}, &sampleJob{}, sampleUser{})
+	schema, err := mkit.Collect(sampleInvoice, sampleJob, sampleUser)
 	if err != nil {
 		t.Fatalf("Collect failed: %v", err)
 	}
@@ -185,14 +174,14 @@ func TestCollect_ForeignKeysAndTopologicalOrder(t *testing.T) {
 }
 
 func TestCollect_CompositePrimaryKeyAndSelfReference(t *testing.T) {
-	category := migratorFunc(func(t *mkit.TableBuilder) {
+	category := func(t *mkit.TableBuilder) {
 		t.TableName("categories")
 		t.Int64Column("id").PrimaryKey().AutoIncrement(false)
 		t.Int64Column("parent_id").References("categories", "id").OnDelete(mkit.SetNull)
 		t.StringColumn("name").NotNull()
-	})
+	}
 
-	membership := migratorFunc(func(t *mkit.TableBuilder) {
+	membership := func(t *mkit.TableBuilder) {
 		t.TableName("memberships")
 		t.Int64Column("user_id")
 		t.Int64Column("category_id").References("categories", "id")
@@ -200,7 +189,7 @@ func TestCollect_CompositePrimaryKeyAndSelfReference(t *testing.T) {
 		t.Index("", "category_id", "user_id")
 		t.UniqueIndex("", "user_id", "category_id")
 		t.Check("", "user_id > 0")
-	})
+	}
 
 	schema, err := mkit.Collect(membership, category)
 	if err != nil {
@@ -231,14 +220,14 @@ func TestCollect_CompositePrimaryKeyAndSelfReference(t *testing.T) {
 }
 
 func TestCollect_AlphabeticalTieBreaking(t *testing.T) {
-	zebra := migratorFunc(func(t *mkit.TableBuilder) {
+	zebra := func(t *mkit.TableBuilder) {
 		t.TableName("zebra")
 		t.Int64Column("id").PrimaryKey()
-	})
-	alpha := migratorFunc(func(t *mkit.TableBuilder) {
+	}
+	alpha := func(t *mkit.TableBuilder) {
 		t.TableName("alpha")
 		t.Int64Column("id").PrimaryKey()
-	})
+	}
 
 	schema, err := mkit.Collect(zebra, alpha)
 	if err != nil {
@@ -262,219 +251,219 @@ func TestCollect_ValidationErrors(t *testing.T) {
 		},
 		{
 			name: "missing table name",
-			models: []mkit.Migrator{migratorFunc(func(t *mkit.TableBuilder) {
+			models: []mkit.Migrator{func(t *mkit.TableBuilder) {
 				t.Int64Column("id").PrimaryKey()
-			})},
+			}},
 			wantMsg: "table name is required",
 		},
 		{
 			name: "zero columns",
-			models: []mkit.Migrator{migratorFunc(func(t *mkit.TableBuilder) {
+			models: []mkit.Migrator{func(t *mkit.TableBuilder) {
 				t.TableName("empty")
-			})},
+			}},
 			wantMsg: "at least one column",
 		},
 		{
 			name: "duplicate table",
 			models: []mkit.Migrator{
-				migratorFunc(func(t *mkit.TableBuilder) { t.TableName("users"); t.Int64Column("id") }),
-				migratorFunc(func(t *mkit.TableBuilder) { t.TableName("users"); t.Int64Column("id") }),
+				func(t *mkit.TableBuilder) { t.TableName("users"); t.Int64Column("id") },
+				func(t *mkit.TableBuilder) { t.TableName("users"); t.Int64Column("id") },
 			},
 			wantMsg: `duplicate table "users"`,
 		},
 		{
 			name: "empty column name",
-			models: []mkit.Migrator{migratorFunc(func(t *mkit.TableBuilder) {
+			models: []mkit.Migrator{func(t *mkit.TableBuilder) {
 				t.TableName("users")
 				t.StringColumn("   ")
-			})},
+			}},
 			wantMsg: "column name is required",
 		},
 		{
 			name: "duplicate column",
-			models: []mkit.Migrator{migratorFunc(func(t *mkit.TableBuilder) {
+			models: []mkit.Migrator{func(t *mkit.TableBuilder) {
 				t.TableName("users")
 				t.StringColumn("email")
 				t.StringColumn("email")
-			})},
+			}},
 			wantMsg: `duplicate column "email"`,
 		},
 		{
 			name: "MaxLen on non-string column",
-			models: []mkit.Migrator{migratorFunc(func(t *mkit.TableBuilder) {
+			models: []mkit.Migrator{func(t *mkit.TableBuilder) {
 				t.TableName("users")
 				t.Int64Column("id").MaxLen(10)
-			})},
+			}},
 			wantMsg: "MaxLen is only valid on string columns",
 		},
 		{
 			name: "non-positive MaxLen",
-			models: []mkit.Migrator{migratorFunc(func(t *mkit.TableBuilder) {
+			models: []mkit.Migrator{func(t *mkit.TableBuilder) {
 				t.TableName("users")
 				t.StringColumn("email").MaxLen(0)
-			})},
+			}},
 			wantMsg: "MaxLen must be greater than 0",
 		},
 		{
 			name: "AutoIncrement on string column",
-			models: []mkit.Migrator{migratorFunc(func(t *mkit.TableBuilder) {
+			models: []mkit.Migrator{func(t *mkit.TableBuilder) {
 				t.TableName("users")
 				t.StringColumn("id").AutoIncrement(false)
-			})},
+			}},
 			wantMsg: "AutoIncrement is only valid on int or int64 columns",
 		},
 		{
 			name: "empty Default",
-			models: []mkit.Migrator{migratorFunc(func(t *mkit.TableBuilder) {
+			models: []mkit.Migrator{func(t *mkit.TableBuilder) {
 				t.TableName("users")
 				t.StringColumn("email").Default(" ")
-			})},
+			}},
 			wantMsg: "Default expression must not be empty",
 		},
 		{
 			name: "empty column Check",
-			models: []mkit.Migrator{migratorFunc(func(t *mkit.TableBuilder) {
+			models: []mkit.Migrator{func(t *mkit.TableBuilder) {
 				t.TableName("users")
 				t.IntColumn("age").Check("")
-			})},
+			}},
 			wantMsg: "Check expression must not be empty",
 		},
 		{
 			name: "empty table Check",
-			models: []mkit.Migrator{migratorFunc(func(t *mkit.TableBuilder) {
+			models: []mkit.Migrator{func(t *mkit.TableBuilder) {
 				t.TableName("users")
 				t.IntColumn("age")
 				t.Check("chk_age", " ")
-			})},
+			}},
 			wantMsg: "check constraint expression must not be empty",
 		},
 		{
 			name: "invalid decimal precision",
-			models: []mkit.Migrator{migratorFunc(func(t *mkit.TableBuilder) {
+			models: []mkit.Migrator{func(t *mkit.TableBuilder) {
 				t.TableName("items")
 				t.DecimalColumn("price", 0, 0)
-			})},
+			}},
 			wantMsg: "invalid decimal precision/scale",
 		},
 		{
 			name: "decimal scale exceeds precision",
-			models: []mkit.Migrator{migratorFunc(func(t *mkit.TableBuilder) {
+			models: []mkit.Migrator{func(t *mkit.TableBuilder) {
 				t.TableName("items")
 				t.DecimalColumn("price", 4, 5)
-			})},
+			}},
 			wantMsg: "invalid decimal precision/scale",
 		},
 		{
 			name: "enum without values",
-			models: []mkit.Migrator{migratorFunc(func(t *mkit.TableBuilder) {
+			models: []mkit.Migrator{func(t *mkit.TableBuilder) {
 				t.TableName("users")
 				t.EnumColumn("role")
-			})},
+			}},
 			wantMsg: "at least one allowed value",
 		},
 		{
 			name: "enum with duplicate values",
-			models: []mkit.Migrator{migratorFunc(func(t *mkit.TableBuilder) {
+			models: []mkit.Migrator{func(t *mkit.TableBuilder) {
 				t.TableName("users")
 				t.EnumColumn("role", "admin", "admin")
-			})},
+			}},
 			wantMsg: `duplicate enum value "admin"`,
 		},
 		{
 			name: "custom column with empty type",
-			models: []mkit.Migrator{migratorFunc(func(t *mkit.TableBuilder) {
+			models: []mkit.Migrator{func(t *mkit.TableBuilder) {
 				t.TableName("users")
 				t.CustomColumn("meta", " ")
-			})},
+			}},
 			wantMsg: "non-empty SQL type",
 		},
 		{
 			name: "mix column and table PrimaryKey",
-			models: []mkit.Migrator{migratorFunc(func(t *mkit.TableBuilder) {
+			models: []mkit.Migrator{func(t *mkit.TableBuilder) {
 				t.TableName("users")
 				t.Int64Column("id").PrimaryKey()
 				t.PrimaryKey("id")
-			})},
+			}},
 			wantMsg: "cannot mix column-level PrimaryKey()",
 		},
 		{
 			name: "duplicate table PrimaryKey",
-			models: []mkit.Migrator{migratorFunc(func(t *mkit.TableBuilder) {
+			models: []mkit.Migrator{func(t *mkit.TableBuilder) {
 				t.TableName("users")
 				t.Int64Column("id")
 				t.PrimaryKey("id")
 				t.PrimaryKey("id")
-			})},
+			}},
 			wantMsg: "duplicate table-level PrimaryKey",
 		},
 		{
 			name: "index on unknown column",
-			models: []mkit.Migrator{migratorFunc(func(t *mkit.TableBuilder) {
+			models: []mkit.Migrator{func(t *mkit.TableBuilder) {
 				t.TableName("users")
 				t.Int64Column("id")
 				t.Index("idx_missing", "nope")
-			})},
+			}},
 			wantMsg: `unknown column "nope"`,
 		},
 		{
 			name: "duplicate index across tables",
 			models: []mkit.Migrator{
-				migratorFunc(func(t *mkit.TableBuilder) { t.TableName("a"); t.Int64Column("id"); t.Index("idx_shared", "id") }),
-				migratorFunc(func(t *mkit.TableBuilder) { t.TableName("b"); t.Int64Column("id"); t.Index("idx_shared", "id") }),
+				func(t *mkit.TableBuilder) { t.TableName("a"); t.Int64Column("id"); t.Index("idx_shared", "id") },
+				func(t *mkit.TableBuilder) { t.TableName("b"); t.Int64Column("id"); t.Index("idx_shared", "id") },
 			},
 			wantMsg: `duplicate index "idx_shared"`,
 		},
 		{
 			name: "foreign key unknown local column",
-			models: []mkit.Migrator{migratorFunc(func(t *mkit.TableBuilder) {
+			models: []mkit.Migrator{func(t *mkit.TableBuilder) {
 				t.TableName("jobs")
 				t.Int64Column("id")
 				t.ForeignKey("missing_id", "users", "id")
-			})},
+			}},
 			wantMsg: `unknown local column "missing_id"`,
 		},
 		{
 			name: "foreign key invalid OnDelete action",
-			models: []mkit.Migrator{migratorFunc(func(t *mkit.TableBuilder) {
+			models: []mkit.Migrator{func(t *mkit.TableBuilder) {
 				t.TableName("jobs")
 				t.Int64Column("id")
 				t.Int64Column("user_id").References("users", "id").OnDelete("EXPLODE")
-			})},
+			}},
 			wantMsg: `invalid ON DELETE action "EXPLODE"`,
 		},
 		{
 			name: "foreign key unregistered target table",
-			models: []mkit.Migrator{migratorFunc(func(t *mkit.TableBuilder) {
+			models: []mkit.Migrator{func(t *mkit.TableBuilder) {
 				t.TableName("jobs")
 				t.Int64Column("id")
 				t.Int64Column("user_id").References("users", "id")
-			})},
+			}},
 			wantMsg: `referenced table "users" is not registered`,
 		},
 		{
 			name: "foreign key unknown target column",
 			models: []mkit.Migrator{
-				migratorFunc(func(t *mkit.TableBuilder) { t.TableName("users"); t.Int64Column("id") }),
-				migratorFunc(func(t *mkit.TableBuilder) {
+				func(t *mkit.TableBuilder) { t.TableName("users"); t.Int64Column("id") },
+				func(t *mkit.TableBuilder) {
 					t.TableName("jobs")
 					t.Int64Column("user_id").References("users", "nonexistent")
-				}),
+				},
 			},
 			wantMsg: `referenced column "users"."nonexistent" does not exist`,
 		},
 		{
 			name: "circular foreign key dependency",
 			models: []mkit.Migrator{
-				migratorFunc(func(t *mkit.TableBuilder) {
+				func(t *mkit.TableBuilder) {
 					t.TableName("orgs")
 					t.Int64Column("id").PrimaryKey()
 					t.Int64Column("owner_id").References("users", "id")
-				}),
-				migratorFunc(func(t *mkit.TableBuilder) {
+				},
+				func(t *mkit.TableBuilder) {
 					t.TableName("users")
 					t.Int64Column("id").PrimaryKey()
 					t.Int64Column("org_id").References("orgs", "id")
-				}),
+				},
 			},
 			wantMsg: "circular foreign key dependency",
 		},
@@ -508,7 +497,7 @@ func TestNilReceivers(t *testing.T) {
 }
 
 func TestCollect_GeneratedColumns(t *testing.T) {
-	model := migratorFunc(func(t *mkit.TableBuilder) {
+	model := func(t *mkit.TableBuilder) {
 		t.TableName("order_items")
 		t.Int64Column("id").PrimaryKey().AutoIncrement(true)
 		t.IntColumn("seq").AutoIncrement(false)
@@ -516,7 +505,7 @@ func TestCollect_GeneratedColumns(t *testing.T) {
 		t.IntColumn("quantity").NotNull()
 		t.DecimalColumn("line_total", 12, 2).GeneratedStored(" unit_price * quantity ").NotNull().Index()
 		t.StringColumn("tier").GeneratedVirtual("CASE WHEN quantity >= 10 THEN 'bulk' ELSE 'standard' END")
-	})
+	}
 
 	schema, err := mkit.Collect(model)
 	if err != nil {
@@ -606,7 +595,7 @@ func TestCollect_GeneratedColumns(t *testing.T) {
 
 	for _, tc := range invalid {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := mkit.Collect(migratorFunc(tc.fn))
+			_, err := mkit.Collect(tc.fn)
 			if err == nil {
 				t.Fatalf("expected error containing %q, got nil", tc.wantMsg)
 			}
@@ -621,7 +610,7 @@ func TestCollect_GeneratedColumns(t *testing.T) {
 }
 
 func TestCollect_AdvancedIndexes(t *testing.T) {
-	model := migratorFunc(func(t *mkit.TableBuilder) {
+	model := func(t *mkit.TableBuilder) {
 		t.TableName("posts")
 		t.Int64Column("id").PrimaryKey()
 		t.Int64Column("user_id").NotNull()
@@ -631,34 +620,28 @@ func TestCollect_AdvancedIndexes(t *testing.T) {
 		t.DateTimeColumn("created_at").NotNull()
 		t.DateTimeColumn("deleted_at")
 
-		// Plain fluent Col() canonicalizes to Columns with auto default name.
 		t.Index("").Col("user_id").Col("slug")
 
-		// Ordered + NULLS + covering + partial index.
 		t.Index("idx_posts_feed").
 			Col("user_id").
 			Col("created_at").Desc().NullsLast().
 			Include("title").
 			Where(" deleted_at IS NULL ")
 
-		// Unnamed column-only ordered index gets automatic default name.
 		t.Index("").Col("created_at").Asc().NullsFirst()
 
-		// Partial unique index with NULLS NOT DISTINCT.
 		t.UniqueIndex("uidx_posts_active_slug", "user_id", "slug").
 			NullsNotDistinct().
 			Where("deleted_at IS NULL")
 
-		// Access method + OpClass chained on positional column.
 		t.Index("idx_posts_meta", "metadata").
 			Method(mkit.IndexGIN).
 			OpClass("jsonb_path_ops")
 
-		// Expression index including the raw column for index-only scans.
 		t.UniqueIndex("uidx_posts_lower_slug").
 			Expr(" lower(slug) ").
 			Include("slug")
-	})
+	}
 
 	schema, err := mkit.Collect(model)
 	if err != nil {
@@ -894,7 +877,7 @@ func TestCollect_AdvancedIndexes(t *testing.T) {
 
 	for _, tc := range invalid {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := mkit.Collect(migratorFunc(tc.fn))
+			_, err := mkit.Collect(tc.fn)
 			if err == nil {
 				t.Fatalf("expected error containing %q, got nil", tc.wantMsg)
 			}

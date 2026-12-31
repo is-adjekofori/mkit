@@ -70,9 +70,11 @@ func setupSampleProject(t *testing.T) string {
 		t.Fatalf("mkdir domain: %v", err)
 	}
 
-	userSrc := `package domain
+	// Plain domain structs live in regular .go files with zero mkit coupling.
+	// MigrateInRegularFile proves non-*_migrate.go files are never discovered.
+	userDomainSrc := `package domain
 
-import mig "github.com/is-adjekofori/mkit"
+import "github.com/is-adjekofori/mkit"
 
 type User struct {
 	ID    int64
@@ -80,43 +82,58 @@ type User struct {
 	Bio   string
 }
 
-func (User) Migrate(t *mig.TableBuilder) {
+func MigrateInRegularFile(t *mkit.TableBuilder) {
+	t.TableName("should_be_ignored")
+	t.Int64Column("id").PrimaryKey()
+}
+`
+	userMigrateSrc := `package domain
+
+import mig "github.com/is-adjekofori/mkit"
+
+func MigrateUsers(t *mig.TableBuilder) {
 	t.TableName("users")
 	t.Int64Column("id").PrimaryKey().AutoIncrement(false)
 	t.StringColumn("email").NotNull().Unique().MaxLen(255)
+	addBioColumn(t)
+}
+
+// addBioColumn is a private helper and should be skipped silently without warning.
+func addBioColumn(t *mig.TableBuilder) {
 	t.StringColumn("bio")
 }
 
-// unexportedModel should emit a warning and be skipped cleanly.
-type unexportedModel struct{}
+// Migrated does not follow the Migrate* naming rule (lowercase 'd') and should be skipped silently.
+func Migrated(t *mig.TableBuilder) {
+	t.TableName("also_ignored")
+	t.Int64Column("id").PrimaryKey()
+}
 
-func (unexportedModel) Migrate(t *mig.TableBuilder) {
+// migrateIgnored should emit a warning and be skipped cleanly.
+func migrateIgnored(t *mig.TableBuilder) {
 	t.TableName("ignored")
 	t.Int64Column("id").PrimaryKey()
 }
 `
-	jobSrc := `package domain
+	jobMigrateSrc := `package domain
 
 import "github.com/is-adjekofori/mkit"
 
-type Job struct {
-	ID       int64
-	ClientID int64
-	Title    string
-}
-
-func (*Job) Migrate(t *mkit.TableBuilder) {
+func MigrateJobs(t *mkit.TableBuilder) {
 	t.TableName("jobs")
 	t.Int64Column("id").PrimaryKey().AutoIncrement(false)
 	t.Int64Column("client_id").NotNull().Index().References("users", "id").OnDelete(mkit.Cascade)
 	t.StringColumn("title").NotNull()
 }
 `
-	if err := os.WriteFile(filepath.Join(domainDir, "user.go"), []byte(userSrc), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(domainDir, "user.go"), []byte(userDomainSrc), 0o644); err != nil {
 		t.Fatalf("write user.go: %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(domainDir, "job.go"), []byte(jobSrc), 0o644); err != nil {
-		t.Fatalf("write job.go: %v", err)
+	if err := os.WriteFile(filepath.Join(domainDir, "user_migrate.go"), []byte(userMigrateSrc), 0o644); err != nil {
+		t.Fatalf("write user_migrate.go: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(domainDir, "job_migrate.go"), []byte(jobMigrateSrc), 0o644); err != nil {
+		t.Fatalf("write job_migrate.go: %v", err)
 	}
 
 	// Add a custom SQLite provider package inside the sample project so we can
@@ -180,31 +197,35 @@ func TestCLI_EndToEndWorkflowWithDSNInferenceAndDBCommands(t *testing.T) {
 		t.Fatalf("mkit init should not write a silent default dialect:\n%s", string(cfgBytes))
 	}
 
-	// 2. mkit inspect discovers User and Job, warns on unexportedModel, and omits YAML unless --verbose is passed.
+	// 2. mkit inspect discovers MigrateUsers and MigrateJobs, warns on migrateIgnored,
+	// skips non-*_migrate.go files, helpers, and Migrated, and omits YAML unless --verbose is passed.
 	stdout.Reset()
 	stderr.Reset()
 	if err := run([]string{"inspect"}, projDir, strings.NewReader(""), &stdout, &stderr); err != nil {
 		t.Fatalf("mkit inspect failed: %v\nstderr: %s", err, stderr.String())
 	}
-	if !strings.Contains(stdout.String(), "example.com/sampleapp/internal/domain.User") ||
-		!strings.Contains(stdout.String(), "example.com/sampleapp/internal/domain.Job") {
+	if !strings.Contains(stdout.String(), "example.com/sampleapp/internal/domain.MigrateUsers") ||
+		!strings.Contains(stdout.String(), "example.com/sampleapp/internal/domain.MigrateJobs") {
 		t.Fatalf("unexpected inspect output:\n%s", stdout.String())
+	}
+	if strings.Contains(stdout.String(), "MigrateInRegularFile") || strings.Contains(stdout.String(), "Migrated") || strings.Contains(stdout.String(), "addBioColumn") {
+		t.Fatalf("inspect should ignore regular files, Migrated, and helpers:\n%s", stdout.String())
 	}
 	if strings.Contains(stdout.String(), "name: users") || strings.Contains(stdout.String(), "tables:") {
 		t.Fatalf("default mkit inspect should not print schema YAML:\n%s", stdout.String())
 	}
-	if !strings.Contains(stderr.String(), "unexported model") {
-		t.Errorf("expected unexported model warning on stderr, got: %s", stderr.String())
+	if !strings.Contains(stderr.String(), "unexported migrator") {
+		t.Errorf("expected unexported migrator warning on stderr, got: %s", stderr.String())
 	}
 
-	// 2b. mkit inspect --verbose prints both discovered models and the collected schema YAML.
+	// 2b. mkit inspect --verbose prints both discovered migrators and the collected schema YAML.
 	stdout.Reset()
 	stderr.Reset()
 	if err := run([]string{"inspect", "--verbose"}, projDir, strings.NewReader(""), &stdout, &stderr); err != nil {
 		t.Fatalf("mkit inspect --verbose failed: %v\nstderr: %s", err, stderr.String())
 	}
-	if !strings.Contains(stdout.String(), "example.com/sampleapp/internal/domain.User") ||
-		!strings.Contains(stdout.String(), "example.com/sampleapp/internal/domain.Job") ||
+	if !strings.Contains(stdout.String(), "example.com/sampleapp/internal/domain.MigrateUsers") ||
+		!strings.Contains(stdout.String(), "example.com/sampleapp/internal/domain.MigrateJobs") ||
 		!strings.Contains(stdout.String(), "name: users") {
 		t.Fatalf("unexpected inspect --verbose output:\n%s", stdout.String())
 	}
@@ -230,19 +251,12 @@ func TestCLI_EndToEndWorkflowWithDSNInferenceAndDBCommands(t *testing.T) {
 		t.Fatalf("expected no-changes message, got: %s", stdout.String())
 	}
 
-	// 5. Modify User model: rename bio -> about and add phone; interactive prompt selects [1] "about".
+	// 5. Modify MigrateUsers: rename bio -> about and add phone; interactive prompt selects [1] "about".
 	userV2Src := `package domain
 
 import mig "github.com/is-adjekofori/mkit"
 
-type User struct {
-	ID    int64
-	Email string
-	About string
-	Phone string
-}
-
-func (User) Migrate(t *mig.TableBuilder) {
+func MigrateUsers(t *mig.TableBuilder) {
 	t.TableName("users")
 	t.Int64Column("id").PrimaryKey().AutoIncrement(false)
 	t.StringColumn("email").NotNull().Unique().MaxLen(255)
@@ -250,8 +264,8 @@ func (User) Migrate(t *mig.TableBuilder) {
 	t.StringColumn("phone").MaxLen(32)
 }
 `
-	if err := os.WriteFile(filepath.Join(projDir, "internal", "domain", "user.go"), []byte(userV2Src), 0o644); err != nil {
-		t.Fatalf("update user.go: %v", err)
+	if err := os.WriteFile(filepath.Join(projDir, "internal", "domain", "user_migrate.go"), []byte(userV2Src), 0o644); err != nil {
+		t.Fatalf("update user_migrate.go: %v", err)
 	}
 
 	stdout.Reset()
@@ -429,7 +443,7 @@ func TestCLI_CheckOfflineAndDB(t *testing.T) {
 	if err := run([]string{"check"}, projDir, strings.NewReader(""), &stdout, &stderr); err == nil {
 		t.Fatalf("expected mkit check to fail before generate; stdout=%s", stdout.String())
 	}
-	if !strings.Contains(stderr.String(), `table "users" exists in models`) {
+	if !strings.Contains(stderr.String(), `table "users" exists in migrators`) {
 		t.Fatalf("unexpected drift output before generate:\n%s", stderr.String())
 	}
 
@@ -444,7 +458,7 @@ func TestCLI_CheckOfflineAndDB(t *testing.T) {
 	if err := run([]string{"check"}, projDir, strings.NewReader(""), &stdout, &stderr); err != nil {
 		t.Fatalf("expected mkit check to pass after generate: %v\nstderr: %s", err, stderr.String())
 	}
-	if !strings.Contains(stdout.String(), "OK: models match 1 changelog(s)") {
+	if !strings.Contains(stdout.String(), "OK: migrators match 1 changelog(s)") {
 		t.Fatalf("unexpected check OK output:\n%s", stdout.String())
 	}
 
@@ -476,28 +490,28 @@ func TestCLI_CheckOfflineAndDB(t *testing.T) {
 	if err := run(append([]string{"check", "--db"}, dbFlagsArgs...), projDir, strings.NewReader(""), &stdout, &stderr); err != nil {
 		t.Fatalf("expected mkit check --db to pass after up: %v\nstderr: %s", err, stderr.String())
 	}
-	if !strings.Contains(stdout.String(), "OK: database, changelogs, and 2 model(s) are in sync.") {
+	if !strings.Contains(stdout.String(), "OK: database, changelogs, and 2 migrator(s) are in sync.") {
 		t.Fatalf("unexpected check --db OK output:\n%s", stdout.String())
 	}
 
-	// 5. Edit User model without generating a changelog:
+	// 5. Edit user_migrate.go without generating a changelog:
 	// both offline `mkit check --verbose` and `mkit check --db` must catch the drift!
-	userPath := filepath.Join(projDir, "internal", "domain", "user.go")
+	userPath := filepath.Join(projDir, "internal", "domain", "user_migrate.go")
 	origUser, err := os.ReadFile(userPath)
 	if err != nil {
-		t.Fatalf("read user.go: %v", err)
+		t.Fatalf("read user_migrate.go: %v", err)
 	}
 	editedUser := strings.Replace(string(origUser), `t.StringColumn("bio")`, "t.StringColumn(\"bio\")\n\tt.StringColumn(\"phone\").MaxLen(32)", 1)
 	if err := os.WriteFile(userPath, []byte(editedUser), 0o644); err != nil {
-		t.Fatalf("edit user.go: %v", err)
+		t.Fatalf("edit user_migrate.go: %v", err)
 	}
 
 	stdout.Reset()
 	stderr.Reset()
 	if err := run([]string{"check", "--verbose"}, projDir, strings.NewReader(""), &stdout, &stderr); err == nil {
-		t.Fatal("expected mkit check --verbose to fail on model edit")
+		t.Fatal("expected mkit check --verbose to fail on migrator edit")
 	}
-	if !strings.Contains(stderr.String(), `column "phone" (string(32)) exists in models`) ||
+	if !strings.Contains(stderr.String(), `column "phone" (string(32)) exists in migrators`) ||
 		!strings.Contains(stderr.String(), "type: add_column") {
 		t.Fatalf("unexpected verbose check output:\n%s", stderr.String())
 	}
@@ -935,18 +949,18 @@ func TestCLI_DirectInProcessUpDownStatusAndCheckDB(t *testing.T) {
 	if err := run(append([]string{"check", "--db"}, projDirectArgs...), projDir, strings.NewReader(""), &stdout, &stderr); err != nil {
 		t.Fatalf("expected direct check --db to pass after up: %v\nstderr: %s", err, stderr.String())
 	}
-	if !strings.Contains(stdout.String(), "OK: database, changelogs, and 2 model(s) are in sync.") {
+	if !strings.Contains(stdout.String(), "OK: database, changelogs, and 2 migrator(s) are in sync.") {
 		t.Fatalf("unexpected direct check --db OK output:\n%s", stdout.String())
 	}
 
-	// Edit model without generating -> direct check --db --verbose catches drift + prints YAML!
-	userPath := filepath.Join(projDir, "internal", "domain", "user.go")
+	// Edit migrator without generating -> direct check --db --verbose catches drift + prints YAML!
+	userPath := filepath.Join(projDir, "internal", "domain", "user_migrate.go")
 	origUser, err := os.ReadFile(userPath)
 	if err != nil {
-		t.Fatalf("read user.go: %v", err)
+		t.Fatalf("read user_migrate.go: %v", err)
 	}
 	if err := os.WriteFile(userPath, []byte(strings.Replace(string(origUser), `t.StringColumn("bio")`, "t.StringColumn(\"bio\")\n\tt.StringColumn(\"nickname\")", 1)), 0o644); err != nil {
-		t.Fatalf("edit user.go: %v", err)
+		t.Fatalf("edit user_migrate.go: %v", err)
 	}
 	stdout.Reset()
 	stderr.Reset()

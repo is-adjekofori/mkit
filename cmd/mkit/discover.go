@@ -14,21 +14,25 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 const mkitImportPath = "github.com/is-adjekofori/mkit"
 
-// DiscoveredModel identifies an exported struct type implementing mkit.Migrator.
-type DiscoveredModel struct {
+// DiscoveredMigrator identifies an exported Migrate* function matching
+// mkit.Migrator (func(*mkit.TableBuilder)) discovered in a *_migrate.go file.
+type DiscoveredMigrator struct {
 	ImportPath string
-	TypeName   string
+	FuncName   string
 }
 
-// DiscoverResult holds the project's module root, discovered models, and any
-// non-fatal warnings (such as unexported structs implementing Migrate).
+// DiscoverResult holds the project's module root, discovered migrator
+// functions, and any non-fatal warnings (such as unexported migrate* functions,
+// malformed Migrate* signatures, or migrators in package main).
 type DiscoverResult struct {
 	ModuleDir string
-	Models    []DiscoveredModel
+	Migrators []DiscoveredMigrator
 	Warnings  []string
 }
 
@@ -39,7 +43,7 @@ type goListPackage struct {
 	GoFiles    []string `json:"GoFiles"`
 }
 
-func discoverModels(workDir string, patterns []string) (*DiscoverResult, error) {
+func discoverMigrators(workDir string, patterns []string) (*DiscoverResult, error) {
 	if len(patterns) == 0 {
 		patterns = []string{"."}
 	}
@@ -61,26 +65,26 @@ func discoverModels(workDir string, patterns []string) (*DiscoverResult, error) 
 		if len(pkg.GoFiles) == 0 {
 			continue
 		}
-		models, warnings, err := scanPackage(pkg)
+		migrators, warnings, err := scanPackage(pkg)
 		if err != nil {
 			return nil, err
 		}
 		res.Warnings = append(res.Warnings, warnings...)
-		for _, m := range models {
-			key := m.ImportPath + "." + m.TypeName
+		for _, m := range migrators {
+			key := m.ImportPath + "." + m.FuncName
 			if _, dup := seen[key]; dup {
 				continue
 			}
 			seen[key] = struct{}{}
-			res.Models = append(res.Models, m)
+			res.Migrators = append(res.Migrators, m)
 		}
 	}
 
-	slices.SortFunc(res.Models, func(a, b DiscoveredModel) int {
+	slices.SortFunc(res.Migrators, func(a, b DiscoveredMigrator) int {
 		if c := strings.Compare(a.ImportPath, b.ImportPath); c != 0 {
 			return c
 		}
-		return strings.Compare(a.TypeName, b.TypeName)
+		return strings.Compare(a.FuncName, b.FuncName)
 	})
 	return res, nil
 }
@@ -129,84 +133,86 @@ func listPackages(workDir string, patterns []string) ([]goListPackage, error) {
 	return pkgs, nil
 }
 
-type parsedFileInfo struct {
-	astFile     *ast.File
-	mkitAliases map[string]bool
-	dotImport   bool
+func isMigrateFile(filename string) bool {
+	return strings.HasSuffix(filename, "_migrate.go")
 }
 
-func scanPackage(pkg goListPackage) ([]DiscoveredModel, []string, error) {
+// isMigrateFuncName follows Go's testing.Test* naming rule: matches "Migrate"
+// or "Migrate" followed by a non-lowercase rune (e.g., MigrateUsers,
+// Migrate_users, Migrate2FA; excludes names like Migrated).
+func isMigrateFuncName(name string) bool {
+	if name == "Migrate" {
+		return true
+	}
+	if !strings.HasPrefix(name, "Migrate") {
+		return false
+	}
+	r, _ := utf8.DecodeRuneInString(name[len("Migrate"):])
+	return !unicode.IsLower(r)
+}
+
+func isUnexportedMigrateFuncName(name string) bool {
+	if name == "migrate" {
+		return true
+	}
+	if !strings.HasPrefix(name, "migrate") {
+		return false
+	}
+	r, _ := utf8.DecodeRuneInString(name[len("migrate"):])
+	return !unicode.IsLower(r)
+}
+
+func scanPackage(pkg goListPackage) ([]DiscoveredMigrator, []string, error) {
 	fset := token.NewFileSet()
-	structTypes := make(map[string]bool)
-	parsedFiles := make([]parsedFileInfo, 0, len(pkg.GoFiles))
+	var migrators []DiscoveredMigrator
+	var warnings []string
 
 	for _, name := range pkg.GoFiles {
+		if !isMigrateFile(name) {
+			continue
+		}
 		fullPath := filepath.Join(pkg.Dir, name)
 		af, err := parser.ParseFile(fset, fullPath, nil, 0)
 		if err != nil {
 			return nil, nil, fmt.Errorf("parse %s: %w", fullPath, err)
 		}
 
-		// Record all struct types declared anywhere in this package so methods
-		// living in a separate file within the same package are still matched.
+		aliases, dotImport := findMkitImportAliases(af)
+
 		for _, decl := range af.Decls {
-			genDecl, ok := decl.(*ast.GenDecl)
-			if !ok || genDecl.Tok != token.TYPE {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok || fn.Recv != nil {
 				continue
 			}
-			for _, spec := range genDecl.Specs {
-				ts, ok := spec.(*ast.TypeSpec)
-				if !ok {
+
+			fnName := fn.Name.Name
+			if isMigrateFuncName(fnName) {
+				if fn.Type.TypeParams != nil && len(fn.Type.TypeParams.List) > 0 {
+					warnings = append(warnings, fmt.Sprintf("skipping generic migrator %s.%s: Migrate functions must not have type parameters", pkg.ImportPath, fnName))
 					continue
 				}
-				if _, isStruct := ts.Type.(*ast.StructType); isStruct {
-					structTypes[ts.Name.Name] = true
+				if !hasMigrateSignature(fn, aliases, dotImport) {
+					warnings = append(warnings, fmt.Sprintf("skipping %s.%s: Migrate functions must have signature func(*mkit.TableBuilder)", pkg.ImportPath, fnName))
+					continue
 				}
+				if pkg.Name == "main" {
+					warnings = append(warnings, fmt.Sprintf("skipping %s.%s in package main: migrators must live in an importable non-main package", pkg.ImportPath, fnName))
+					continue
+				}
+				migrators = append(migrators, DiscoveredMigrator{
+					ImportPath: pkg.ImportPath,
+					FuncName:   fnName,
+				})
+				continue
 			}
-		}
 
-		aliases, dotImport := findMkitImportAliases(af)
-		if len(aliases) > 0 || dotImport {
-			parsedFiles = append(parsedFiles, parsedFileInfo{
-				astFile:     af,
-				mkitAliases: aliases,
-				dotImport:   dotImport,
-			})
-		}
-	}
-
-	var models []DiscoveredModel
-	var warnings []string
-
-	for _, pf := range parsedFiles {
-		for _, decl := range pf.astFile.Decls {
-			fn, ok := decl.(*ast.FuncDecl)
-			if !ok || fn.Recv == nil || fn.Name.Name != "Migrate" {
-				continue
+			if isUnexportedMigrateFuncName(fnName) && hasMigrateSignature(fn, aliases, dotImport) {
+				warnings = append(warnings, fmt.Sprintf("skipping unexported migrator %s.%s: export as Migrate... so mkit can discover it", pkg.ImportPath, fnName))
 			}
-			if !hasMigrateSignature(fn, pf.mkitAliases, pf.dotImport) {
-				continue
-			}
-			recvName := receiverTypeName(fn.Recv)
-			if recvName == "" || !structTypes[recvName] {
-				continue
-			}
-			if pkg.Name == "main" {
-				warnings = append(warnings, fmt.Sprintf("skipping %s.%s in package main: models must live in an importable non-main package", pkg.ImportPath, recvName))
-				continue
-			}
-			if !ast.IsExported(recvName) {
-				warnings = append(warnings, fmt.Sprintf("skipping unexported model %s.%s: export the struct so mkit can register it", pkg.ImportPath, recvName))
-				continue
-			}
-			models = append(models, DiscoveredModel{
-				ImportPath: pkg.ImportPath,
-				TypeName:   recvName,
-			})
 		}
 	}
 
-	return models, warnings, nil
+	return migrators, warnings, nil
 }
 
 func findMkitImportAliases(af *ast.File) (map[string]bool, bool) {
@@ -235,7 +241,7 @@ func findMkitImportAliases(af *ast.File) (map[string]bool, bool) {
 
 // hasMigrateSignature checks whether fn matches:
 //
-//	Migrate(t *<mkit>.TableBuilder)
+//	func(t *<mkit>.TableBuilder)
 func hasMigrateSignature(fn *ast.FuncDecl, mkitAliases map[string]bool, dotImport bool) bool {
 	if fn.Type.Results != nil && len(fn.Type.Results.List) > 0 {
 		return false
@@ -261,21 +267,4 @@ func hasMigrateSignature(fn *ast.FuncDecl, mkitAliases map[string]bool, dotImpor
 	default:
 		return false
 	}
-}
-
-func receiverTypeName(recv *ast.FieldList) string {
-	if recv == nil || len(recv.List) != 1 {
-		return ""
-	}
-	expr := recv.List[0].Type
-	if star, ok := expr.(*ast.StarExpr); ok {
-		expr = star.X
-	}
-	// Support generic receivers if ever used (e.g., *Model[T] -> skipped cleanly
-	// since uninstantiated generic types cannot be instantiated with new()).
-	ident, ok := expr.(*ast.Ident)
-	if !ok {
-		return ""
-	}
-	return ident.Name
 }

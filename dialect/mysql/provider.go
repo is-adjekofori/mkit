@@ -52,9 +52,7 @@ func tableExists(ctx context.Context, q queryRower, tableName string) (bool, err
 	return exists, nil
 }
 
-type migrationsTableMigrator struct{}
-
-func (migrationsTableMigrator) Migrate(t *mkit.TableBuilder) {
+func migrateTrackingTable(t *mkit.TableBuilder) {
 	t.TableName(migrationsTable)
 	t.StringColumn("version").MaxLen(255).PrimaryKey().NotNull()
 	t.StringColumn("name").MaxLen(255).NotNull()
@@ -63,7 +61,7 @@ func (migrationsTableMigrator) Migrate(t *mkit.TableBuilder) {
 }
 
 func (p *Provider) renderCreateTrackingTable() ([]string, error) {
-	schema, err := mkit.Collect(migrationsTableMigrator{})
+	schema, err := mkit.Collect(migrateTrackingTable)
 	if err != nil {
 		return nil, fmt.Errorf("%w: build tracking table schema: %v", mkit.ErrMigrationFailed, err)
 	}

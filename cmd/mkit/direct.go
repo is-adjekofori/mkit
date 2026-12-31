@@ -443,8 +443,8 @@ func runDirectDB(opts directDBOptions, stdout io.Writer) error {
 }
 
 func runDirectCheckDB(workDir string, disc *DiscoverResult, opts directDBOptions, verbose bool, stdout, stderr io.Writer) error {
-	// 1. Collect the schema declared by the user's Go models via the lightweight
-	//    model-only harness (zero provider/driver dependencies needed in user module).
+	// 1. Collect the schema declared by the user's Go migrators via the lightweight
+	//    migrator-only harness (zero provider/driver dependencies needed in user module).
 	var schemaBuf bytes.Buffer
 	if err := runHarness(workDir, disc, harnessOptions{
 		Action:  "inspect",
@@ -459,7 +459,7 @@ func runDirectCheckDB(workDir string, disc *DiscoverResult, opts directDBOptions
 	}
 
 	// 2. Connect directly in-process using cmd/mkit's registered provider and
-	//    verify both DB <-> Changelogs and Changelogs <-> Models.
+	//    verify both DB <-> Changelogs and Changelogs <-> Migrators.
 	migFS, err := openMigrationsFS(opts.MigrationsDir, true)
 	if err != nil {
 		return err
@@ -512,6 +512,6 @@ func runDirectCheckDB(workDir string, disc *DiscoverResult, opts directDBOptions
 		return mkit.ErrNotSynced
 	}
 
-	fmt.Fprintf(stdout, "OK: database, changelogs, and %d model(s) are in sync.\n", len(disc.Models))
+	fmt.Fprintf(stdout, "OK: database, changelogs, and %d migrator(s) are in sync.\n", len(disc.Migrators))
 	return nil
 }

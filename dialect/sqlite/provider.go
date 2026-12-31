@@ -92,9 +92,7 @@ func checkForeignKeys(ctx context.Context, q querier) error {
 	return nil
 }
 
-type migrationsTableMigrator struct{}
-
-func (migrationsTableMigrator) Migrate(t *mkit.TableBuilder) {
+func migrateTrackingTable(t *mkit.TableBuilder) {
 	t.TableName(migrationsTable)
 	t.StringColumn("version").PrimaryKey().NotNull()
 	t.StringColumn("name").NotNull()
@@ -103,7 +101,7 @@ func (migrationsTableMigrator) Migrate(t *mkit.TableBuilder) {
 }
 
 func (p *Provider) renderCreateTrackingTable() ([]string, error) {
-	schema, err := mkit.Collect(migrationsTableMigrator{})
+	schema, err := mkit.Collect(migrateTrackingTable)
 	if err != nil {
 		return nil, fmt.Errorf("%w: build tracking table schema: %v", mkit.ErrMigrationFailed, err)
 	}

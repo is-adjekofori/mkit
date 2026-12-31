@@ -3,8 +3,8 @@ package mkit
 import "errors"
 
 var (
-	// ErrInvalidSchema is returned when one or more models declare an invalid or
-	// inconsistent table schema (for example: a missing table name, duplicate
+	// ErrInvalidSchema is returned when one or more migrators declare an invalid
+	// or inconsistent table schema (for example: a missing table name, duplicate
 	// table or column names, invalid column options, unknown foreign-key targets,
 	// or circular table dependencies).
 	ErrInvalidSchema = errors.New("mkit: invalid schema")
@@ -53,7 +53,7 @@ var (
 
 	// ErrNotSynced is wrapped by [*SyncError] when [Runner.CheckSync] or
 	// [Runner.CheckDBSync] detects any discrepancy across the [Provider]
-	// history, stored YAML changelogs, or registered Go models.
+	// history, stored YAML changelogs, or registered Go migrators.
 	ErrNotSynced = errors.New("mkit: schema and migrations are not synced")
 
 	// ErrPendingMigrations is wrapped by [*SyncError] when one or more stored
@@ -61,7 +61,7 @@ var (
 	ErrPendingMigrations = errors.New("mkit: pending unapplied migrations")
 
 	// ErrSchemaDrift is returned by [DriftReport.Err] and wrapped by [*SyncError]
-	// when registered Go [Migrator] models differ from the schema replayed from
-	// stored YAML changelogs.
-	ErrSchemaDrift = errors.New("mkit: schema drift detected between changelogs and models")
+	// when registered Go [Migrator] functions differ from the schema replayed
+	// from stored YAML changelogs.
+	ErrSchemaDrift = errors.New("mkit: schema drift detected between changelogs and migrators")
 )

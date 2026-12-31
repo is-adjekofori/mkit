@@ -10,7 +10,7 @@ import (
 
 // SyncError describes every discrepancy detected by [Runner.CheckSync] or
 // [Runner.CheckDBSync] across the database tracking table, stored YAML
-// changelogs, and registered Go [Migrator] models.
+// changelogs, and registered Go [Migrator] functions.
 //
 // Use [errors.Is] with [ErrNotSynced], [ErrPendingMigrations],
 // [ErrSchemaDrift], [ErrChecksumMismatch], [ErrMissingChangelog], or
@@ -82,7 +82,7 @@ func (e *SyncError) Error() string {
 		fmt.Fprintf(&b, "\n  - out-of-order applied migrations (%d): %s (applied after a pending migration)", len(e.OutOfOrder), formatMigrationList(e.OutOfOrder))
 	}
 	if e.Drift.HasDrift() {
-		fmt.Fprintf(&b, "\n  - model vs. changelog drift: %s", indentMultiline(e.Drift.String(), "    "))
+		fmt.Fprintf(&b, "\n  - migrator vs. changelog drift: %s", indentMultiline(e.Drift.String(), "    "))
 	}
 
 	return b.String()
@@ -92,9 +92,9 @@ func (e *SyncError) Error() string {
 // with the stored YAML changelogs in FS (no pending migrations, no checksum
 // mismatches, no missing changelog files, and no out-of-order history).
 //
-// Unlike [Runner.CheckSync], CheckDBSync does not inspect registered Go models.
-// When out of sync, it returns a [*SyncError] wrapping [ErrNotSynced] and the
-// specific category sentinel(s).
+// Unlike [Runner.CheckSync], CheckDBSync does not inspect registered Go
+// migrators. When out of sync, it returns a [*SyncError] wrapping
+// [ErrNotSynced] and the specific category sentinel(s).
 func (r *Runner) CheckDBSync(ctx context.Context) error {
 	_, syncErr, err := r.inspectDBSync(ctx)
 	if err != nil {
@@ -109,21 +109,21 @@ func (r *Runner) CheckDBSync(ctx context.Context) error {
 // CheckSync verifies both axes of migration integrity in a single call:
 //  1. Database vs. YAML changelogs (no pending migrations, checksum mismatches,
 //     missing changelog files, or out-of-order applied history).
-//  2. YAML changelogs vs. registered Go [Migrator] models (no ungenerated model
-//     edits or hand-edited changelog divergence).
+//  2. YAML changelogs vs. registered Go [Migrator] functions (no ungenerated
+//     migrator edits or hand-edited changelog divergence).
 //
-// At least one model must be registered via [NewRunner] / [NewRunnerFS] or
+// At least one migrator must be registered via [NewRunner] / [NewRunnerFS] or
 // [Runner.Register]; otherwise CheckSync returns [ErrInvalidSchema] rather than
-// silently skipping model verification (use [Runner.CheckDBSync] to check only
+// silently skipping drift verification (use [Runner.CheckDBSync] to check only
 // the database against changelogs).
 //
 // Both axes are evaluated so all discrepancies are reported together in a single
 // [*SyncError] wrapping [ErrNotSynced] and each applicable sentinel error.
 // Infrastructure and schema-validity failures (database connectivity errors,
-// malformed YAML, invalid [Migrator] definitions) are returned directly.
+// malformed YAML, invalid [Migrator] declarations) are returned directly.
 func (r *Runner) CheckSync(ctx context.Context) error {
-	if len(r.models) == 0 {
-		return fmt.Errorf("%w: no models registered on Runner (pass models to NewRunner/NewRunnerFS, call Runner.Register, or use CheckDBSync to verify database migrations only)", ErrInvalidSchema)
+	if len(r.migrators) == 0 {
+		return fmt.Errorf("%w: no migrators registered on Runner (pass migrators to NewRunner/NewRunnerFS, call Runner.Register, or use CheckDBSync to verify database migrations only)", ErrInvalidSchema)
 	}
 
 	files, syncErr, err := r.inspectDBSync(ctx)
@@ -131,7 +131,7 @@ func (r *Runner) CheckSync(ctx context.Context) error {
 		return err
 	}
 
-	report, err := checkDriftFiles(files, r.models...)
+	report, err := checkDriftFiles(files, r.migrators...)
 	if err != nil {
 		// If an already-applied changelog was deleted from FS, replaying the
 		// remaining files frequently fails with ErrInvalidOperation. Surface the

@@ -6,21 +6,21 @@ import (
 	"strings"
 )
 
-// Collect evaluates each model's [Migrator.Migrate] method, validates all table
-// definitions and cross-table foreign keys, assigns deterministic names to
-// unnamed constraints and indexes, and returns a topologically sorted [Schema].
-func Collect(models ...Migrator) (*Schema, error) {
-	tables := make([]*Table, 0, len(models))
-	tablesByName := make(map[string]*Table, len(models))
+// Collect evaluates each [Migrator] function, validates all table definitions
+// and cross-table foreign keys, assigns deterministic names to unnamed
+// constraints and indexes, and returns a topologically sorted [Schema].
+func Collect(migrators ...Migrator) (*Schema, error) {
+	tables := make([]*Table, 0, len(migrators))
+	tablesByName := make(map[string]*Table, len(migrators))
 	seenIndexes := make(map[string]string) // index name -> owning table name
 
-	for i, model := range models {
-		if model == nil {
+	for i, migrate := range migrators {
+		if migrate == nil {
 			return nil, fmt.Errorf("%w: nil migrator at index %d", ErrInvalidSchema, i)
 		}
 
 		tb := &TableBuilder{}
-		model.Migrate(tb)
+		migrate(tb)
 
 		tbl, err := tb.build()
 		if err != nil {

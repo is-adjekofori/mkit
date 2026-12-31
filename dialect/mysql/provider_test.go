@@ -258,11 +258,11 @@ func TestProvider_LoadAppliedLazyBootstrapApplyUpDownAndRollback(t *testing.T) {
 		t.Fatal("LoadApplied must not create mkit_migrations")
 	}
 
-	v1Schema := mustCollect(t, migratorFunc(func(t *mkit.TableBuilder) {
+	v1Schema := mustCollect(t, func(t *mkit.TableBuilder) {
 		t.TableName("users")
 		t.Int64Column("id").PrimaryKey().AutoIncrement(false)
 		t.StringColumn("email").NotNull().MaxLen(255)
-	}))
+	})
 	cl1, err := mkit.Diff(nil, v1Schema, nil)
 	if err != nil {
 		t.Fatalf("Diff v1: %v", err)
@@ -327,12 +327,12 @@ func TestProvider_LoadAppliedLazyBootstrapApplyUpDownAndRollback(t *testing.T) {
 	state.rawTimeFormat = ""
 
 	// 5. Second ApplyUp MUST NOT recreate mkit_migrations.
-	v2Schema := mustCollect(t, migratorFunc(func(t *mkit.TableBuilder) {
+	v2Schema := mustCollect(t, func(t *mkit.TableBuilder) {
 		t.TableName("users")
 		t.Int64Column("id").PrimaryKey().AutoIncrement(false)
 		t.StringColumn("email").NotNull().MaxLen(255)
 		t.StringColumn("bio")
-	}))
+	})
 	cl2, err := mkit.Diff(v1Schema, v2Schema, nil)
 	if err != nil {
 		t.Fatalf("Diff v2: %v", err)

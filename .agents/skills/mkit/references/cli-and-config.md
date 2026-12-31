@@ -20,9 +20,9 @@ migrations_dir: ./migrations
 # File prefix style: "sequential" (0001_name.yml, default) or "timestamp" (YYYYMMDDHHMMSS_name.yml).
 numbering: sequential
 
-# Go package patterns scanned for exported mkit.Migrator structs (default: ["."]).
+# Go package patterns scanned for *_migrate.go Migrate* functions (default: ["."]).
 packages:
-  - ./internal/models
+  - ./internal/schema
 
 # Environment variable holding the database DSN (overridable via --dsn).
 dsn_env: DATABASE_URL
@@ -56,14 +56,14 @@ Create `mkit.config.yml` and the migrations directory.
 - `--force` (overwrite existing config)
 
 ### `mkit inspect`
-Scan configured Go packages, list discovered `Migrator` models, and validate the collected schema (without printing schema YAML by default).
+Scan configured Go packages, list discovered `Migrate*` functions from `*_migrate.go` files, and validate the collected schema (without printing schema YAML by default).
 - `--config`, `--pkg`
 - `--verbose` — also print the collected schema YAML
 
 ### `mkit generate <name>` (aliases: `gen`, `diff`)
-Replay existing changelogs, diff against Go models, resolve renames, and write the next `.yml` changelog.
+Replay existing changelogs, diff against discovered `Migrate*` functions, resolve renames, and write the next `.yml` changelog.
 - `--config`, `--dir`, `--numbering`, `--pkg`
-- `--empty` — create a numbered `raw_sql` template changelog (`transactional: true`, commented `dialect`, `up: []`, `down: []`) without scanning Go models
+- `--empty` — create a numbered `raw_sql` template changelog (`transactional: true`, commented `dialect`, `up: []`, `down: []`) without scanning Go migrators
 - `--dry-run` — print YAML to stdout without writing a file
 - `--no-prompt` — disable interactive rename prompts (**treats unmatched removals as drops**; do not use when renaming tables/columns)
 
@@ -73,7 +73,7 @@ Render UP SQL offline for a specific changelog version (no database connection).
 - `--down` — also print inferred DOWN (rollback) SQL (prints `-- (no-op)` for `down: []` and `-- IRREVERSIBLE:` when a `raw_sql` omits `down`)
 
 ### `mkit check`
-Verify Go models match stored YAML changelogs (exits non-zero on drift).
+Verify Go migrators match stored YAML changelogs (exits non-zero on drift).
 - `--config`, `--dir`, `--pkg`
 - `--verbose` — print pending non-interactive YAML diff on drift
 - `--db` — also connect to the database and run `Runner.CheckSync`
@@ -98,17 +98,19 @@ Print `VERSION / NAME / STATE / APPLIED AT` table (strictly read-only; never cre
 
 ---
 
-## Model Discovery Rules
+## Migrator Discovery Rules (`*_migrate.go`)
 
-- Must be an **exported struct** (`User`, not `user`).
+Mirrors Go's `*_test.go` convention:
+- Only files ending in **`_migrate.go`** (strictly `*_migrate.go`; `migrate.go` and plain `.go` files are ignored) are scanned.
+- Only top-level (non-method, non-generic) exported functions named **`Migrate`** or **`Migrate<X>...`** (where the rune after `Migrate` is not lowercase—e.g. `MigrateUsers`, `Migrate_users`, `Migrate2FA`; names like `Migrated` are ignored) with signature **`func(*mkit.TableBuilder)`** are discovered.
 - Must reside in an importable **non-`main`** package inside the target Go module.
-- Both value receivers (`func (User) Migrate(*mkit.TableBuilder)`) and pointer receivers (`func (*User) Migrate(*mkit.TableBuilder)`) are discovered.
+- Unexported helper functions (e.g. `addTimestamps(t *mkit.TableBuilder)`) are ignored silently; unexported `migrate*(t *mkit.TableBuilder)` functions and malformed `Migrate*` signatures emit non-fatal warnings.
 
 ---
 
 ## Editing YAML Changelogs
 
-- **Before applying:** Changelogs are plain YAML decoded with strict `KnownFields`. Hand-edits are allowed before applying, but any schema-changing edit must be mirrored in the Go `Migrator` model (verify with `mkit check`).
+- **Before applying:** Changelogs are plain YAML decoded with strict `KnownFields`. Hand-edits are allowed before applying, but any schema-changing edit must be mirrored in the Go `Migrate*` function (verify with `mkit check`).
 - **After applying:** Never edit an applied file. `Runner` compares each file's SHA-256 checksum against the DB record and rejects mismatches (`ErrChecksumMismatch`). Generate a new changelog instead.
 
 ---

@@ -1,4 +1,4 @@
-// Command mkit scans Go packages for models implementing [mkit.Migrator],
+// Command mkit scans Go packages for Migrate* functions in *_migrate.go files,
 // diffs their declared schema state against stored YAML changelogs, generates
 // new human-editable YAML changelog files, previews on-the-fly SQL, and
 // applies/rolls back migrations against a configured database.
@@ -83,8 +83,8 @@ Commands:
   generate <name>     Scan packages, diff against YAML changelogs, and write a new changelog
                       (aliases: gen, diff; add --empty for a custom raw_sql template)
   preview <version>   Render UP SQL for a changelog version (add --down to include inferred DOWN SQL)
-  inspect             List discovered Migrator models and validate schema (add --verbose to print schema YAML)
-  check               Verify models match stored YAML changelogs (add --db to also verify the database)
+  inspect             List discovered Migrator functions and validate schema (add --verbose to print schema YAML)
+  check               Verify migrators match stored YAML changelogs (add --db to also verify the database)
   up                  Apply pending YAML changelogs to the database on the fly
   down [steps]        Roll back the last N applied migrations (default 1)
   status              Show applied/pending migration status from the database
@@ -108,7 +108,7 @@ func runInit(args []string, workDir string, stdout, stderr io.Writer) error {
 		force       = fs.Bool("force", false, "Overwrite existing config file")
 		pkgs        stringSliceFlag
 	)
-	fs.Var(&pkgs, "pkg", "Package pattern to scan for Migrator models (repeatable)")
+	fs.Var(&pkgs, "pkg", "Package pattern to scan for *_migrate.go migrator functions (repeatable)")
 
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -210,15 +210,15 @@ func runGenerate(args []string, workDir string, stdin io.Reader, stdout, stderr 
 		cfg.Packages = pkgsFlag
 	}
 
-	disc, err := discoverModels(workDir, cfg.Packages)
+	disc, err := discoverMigrators(workDir, cfg.Packages)
 	if err != nil {
 		return err
 	}
 	for _, w := range disc.Warnings {
 		fmt.Fprintf(stderr, "warning: %s\n", w)
 	}
-	if len(disc.Models) == 0 {
-		return fmt.Errorf("no exported models implementing mkit.Migrator found in %v", cfg.Packages)
+	if len(disc.Migrators) == 0 {
+		return fmt.Errorf("no Migrate* functions found in *_migrate.go files in %v", cfg.Packages)
 	}
 
 	return runHarness(workDir, disc, harnessOptions{
@@ -328,15 +328,15 @@ func runInspect(args []string, workDir string, stdout, stderr io.Writer) error {
 		cfg.Packages = pkgsFlag
 	}
 
-	disc, err := discoverModels(workDir, cfg.Packages)
+	disc, err := discoverMigrators(workDir, cfg.Packages)
 	if err != nil {
 		return err
 	}
 	for _, w := range disc.Warnings {
 		fmt.Fprintf(stderr, "warning: %s\n", w)
 	}
-	if len(disc.Models) == 0 {
-		fmt.Fprintf(stdout, "No exported models implementing mkit.Migrator found in %v\n", cfg.Packages)
+	if len(disc.Migrators) == 0 {
+		fmt.Fprintf(stdout, "No Migrate* functions found in *_migrate.go files in %v\n", cfg.Packages)
 		return nil
 	}
 
@@ -347,16 +347,16 @@ func runInspect(args []string, workDir string, stdout, stderr io.Writer) error {
 		}, strings.NewReader(""), stdout, stderr); err != nil {
 			return err
 		}
-		fmt.Fprintf(stdout, "Discovered %d Migrator model(s):\n", len(disc.Models))
-		for _, m := range disc.Models {
-			fmt.Fprintf(stdout, "  - %s.%s\n", m.ImportPath, m.TypeName)
+		fmt.Fprintf(stdout, "Discovered %d Migrator function(s):\n", len(disc.Migrators))
+		for _, m := range disc.Migrators {
+			fmt.Fprintf(stdout, "  - %s.%s\n", m.ImportPath, m.FuncName)
 		}
 		return nil
 	}
 
-	fmt.Fprintf(stdout, "# Discovered %d Migrator model(s):\n", len(disc.Models))
-	for _, m := range disc.Models {
-		fmt.Fprintf(stdout, "#   - %s.%s\n", m.ImportPath, m.TypeName)
+	fmt.Fprintf(stdout, "# Discovered %d Migrator function(s):\n", len(disc.Migrators))
+	for _, m := range disc.Migrators {
+		fmt.Fprintf(stdout, "#   - %s.%s\n", m.ImportPath, m.FuncName)
 	}
 
 	return runHarness(workDir, disc, harnessOptions{
@@ -372,7 +372,7 @@ func runCheck(args []string, workDir string, stdout, stderr io.Writer) error {
 	var (
 		f        dbFlags
 		pkgsFlag stringSliceFlag
-		verbose  = fs.Bool("verbose", false, "Print pending non-interactive YAML diff when model drift is found")
+		verbose  = fs.Bool("verbose", false, "Print pending non-interactive YAML diff when schema drift is found")
 		checkDB  = fs.Bool("db", false, "Also connect to the database and verify applied migrations via Runner.CheckSync")
 	)
 	registerDBFlags(fs, &f)
@@ -397,15 +397,15 @@ func runCheck(args []string, workDir string, stdout, stderr io.Writer) error {
 		cfg.Packages = pkgsFlag
 	}
 
-	disc, err := discoverModels(workDir, cfg.Packages)
+	disc, err := discoverMigrators(workDir, cfg.Packages)
 	if err != nil {
 		return err
 	}
 	for _, w := range disc.Warnings {
 		fmt.Fprintf(stderr, "warning: %s\n", w)
 	}
-	if len(disc.Models) == 0 {
-		return fmt.Errorf("no exported models implementing mkit.Migrator found in %v", cfg.Packages)
+	if len(disc.Migrators) == 0 {
+		return fmt.Errorf("no Migrate* functions found in *_migrate.go files in %v", cfg.Packages)
 	}
 
 	if !*checkDB {

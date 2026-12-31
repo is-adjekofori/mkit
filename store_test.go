@@ -13,7 +13,7 @@ import (
 )
 
 func TestStore_MarshalUnmarshalRoundTripAndStrictFields(t *testing.T) {
-	v1 := mustCollect(t, sampleUser{}, &sampleJob{})
+	v1 := mustCollect(t, sampleUser, sampleJob)
 	cl, err := mkit.Diff(nil, v1, nil)
 	if err != nil {
 		t.Fatalf("Diff: %v", err)
@@ -89,16 +89,16 @@ func TestStore_LoadChangelogsOrderingAndErrors(t *testing.T) {
 func TestStore_GenerateSequentialTimestampCustomDirAndDryRun(t *testing.T) {
 	customDir := filepath.Join(t.TempDir(), "custom", "db", "changelogs")
 
-	userV1 := migratorFunc(func(t *mkit.TableBuilder) {
+	userV1 := func(t *mkit.TableBuilder) {
 		t.TableName("users")
 		t.Int64Column("id").PrimaryKey().AutoIncrement(false)
 		t.StringColumn("bio")
-	})
-	userV2 := migratorFunc(func(t *mkit.TableBuilder) {
+	}
+	userV2 := func(t *mkit.TableBuilder) {
 		t.TableName("users")
 		t.Int64Column("id").PrimaryKey().AutoIncrement(false)
 		t.StringColumn("about").NotNull()
-	})
+	}
 
 	// 1. Initial sequential migration in custom directory (dir doesn't exist yet).
 	cf1, err := mkit.Generate(customDir, "Initial Schema!", []mkit.Migrator{userV1}, nil, mkit.GenerateOptions{})
@@ -276,7 +276,7 @@ func TestGenerateEmpty(t *testing.T) {
 
 	// Normal saved changelogs include inline raw_sql usage guidance in the header comment.
 	normalDir := t.TempDir()
-	normalCF, err := mkit.Generate(normalDir, "init", []mkit.Migrator{sampleUser{}}, nil, mkit.GenerateOptions{})
+	normalCF, err := mkit.Generate(normalDir, "init", []mkit.Migrator{sampleUser}, nil, mkit.GenerateOptions{})
 	if err != nil {
 		t.Fatalf("Generate normal: %v", err)
 	}

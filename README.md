@@ -5,14 +5,14 @@
 [![Go Version](https://img.shields.io/github/go-mod/go-version/is-adjekofori/mkit)](go.mod)
 [![License](https://img.shields.io/github/license/is-adjekofori/mkit)](LICENSE)
 
-`mkit` is a declarative, vendor-agnostic SQL schema and migration toolkit for Go domain models.
+`mkit` is a declarative, vendor-agnostic SQL schema and migration toolkit for Go.
 
-Instead of hand-writing imperative migration scripts or maintaining a full ORM, each domain model describes only its **current** database table state in Go. `mkit` diffs your models against versioned, human-editable YAML changelogs, prompts interactively to disambiguate renames from drops, and renders/applies vendor SQL on the fly.
+Instead of hand-writing imperative migration scripts or maintaining a full ORM, each table's **current** schema is declared as a plain Go `Migrate*` function inside a `*_migrate.go` file (mirroring Go's `*_test.go` convention). `mkit` diffs your migrators against versioned, human-editable YAML changelogs, prompts interactively to disambiguate renames from drops, and renders/applies vendor SQL on the fly.
 
 ## How It Works
 
-1. **Declare current state in Go** — Models implement `mkit.Migrator` (`Migrate(t *mkit.TableBuilder)`). Never write `Drop` or `Rename` steps in Go code.
-2. **Generate upward YAML changelogs** — `mkit generate <name>` replays existing YAML changelogs to reconstruct the previous schema, diffs it against your models, asks interactively about potential table/column renames, and writes the next numbered `.yml` changelog.
+1. **Declare current state in `*_migrate.go` files** — Write exported `Migrate*` functions matching `mkit.Migrator` (`func(t *mkit.TableBuilder)`). Domain structs stay pure Go with zero `mkit` coupling, and you never write `Drop` or `Rename` steps in Go code.
+2. **Generate upward YAML changelogs** — `mkit generate <name>` replays existing YAML changelogs to reconstruct the previous schema, diffs it against your migrators, asks interactively about potential table/column renames, and writes the next numbered `.yml` changelog.
 3. **Review, edit, and preview offline** — Changelogs are readable, editable YAML files containing upward operations only. Use `mkit preview <version> [--down]` to inspect the rendered upward SQL and inferred rollback SQL without connecting to a database.
 4. **Apply and verify on the fly** — Apply pending migrations or check for drift using the `mkit` CLI or by embedding `mkit.Runner` in your application. All SQL rendering, transactions, and migration-history tracking are completely isolated behind vendor `mkit.Provider` implementations.
 
@@ -51,7 +51,7 @@ go install github.com/is-adjekofori/mkit/cmd/mkit@latest
 Run `mkit init` at your repository root to create `mkit.config.yml` and your migrations directory:
 
 ```bash
-mkit init --pkg ./internal/models --dsn-env DATABASE_URL
+mkit init --pkg ./internal/schema --dsn-env DATABASE_URL
 ```
 
 This creates `./migrations` and a starter `mkit.config.yml`:
@@ -61,31 +61,21 @@ This creates `./migrations` and a starter `mkit.config.yml`:
 migrations_dir: ./migrations
 numbering: sequential
 packages:
-  - ./internal/models
+  - ./internal/schema
 dsn_env: DATABASE_URL
 ```
 
-### 2. Implement `mkit.Migrator` on your models
+### 2. Declare `Migrate*` functions in `*_migrate.go` files
 
-Define `Migrate(t *mkit.TableBuilder)` on any exported struct in a non-`main` package:
+Write exported `Migrate*` functions matching `func(t *mkit.TableBuilder)` inside any `*_migrate.go` file in a non-`main` package (for example, `internal/schema/users_migrate.go` or alongside your domain files):
 
 ```go
-package models
+// internal/schema/users_migrate.go
+package schema
 
-import (
-	"time"
+import "github.com/is-adjekofori/mkit"
 
-	"github.com/is-adjekofori/mkit"
-)
-
-type User struct {
-	ID        int64
-	Email     string
-	Role      string
-	CreatedAt time.Time
-}
-
-func (User) Migrate(t *mkit.TableBuilder) {
+func MigrateUsers(t *mkit.TableBuilder) {
 	t.TableName("users")
 	t.Int64Column("id").PrimaryKey().AutoIncrement(false)
 	t.StringColumn("email").MaxLen(255).NotNull().Unique()
@@ -93,15 +83,7 @@ func (User) Migrate(t *mkit.TableBuilder) {
 	t.DateTimeColumn("created_at").NotNull().Default("now()")
 }
 
-type Post struct {
-	ID        int64
-	UserID    int64
-	Title     string
-	Published bool
-	CreatedAt time.Time
-}
-
-func (Post) Migrate(t *mkit.TableBuilder) {
+func MigratePosts(t *mkit.TableBuilder) {
 	t.TableName("posts")
 	t.Int64Column("id").PrimaryKey().AutoIncrement(false)
 	t.Int64Column("user_id").NotNull().
@@ -115,16 +97,17 @@ func (Post) Migrate(t *mkit.TableBuilder) {
 }
 ```
 
-**Model discovery rules for the CLI:**
+**Migrator discovery rules for the CLI (mirrors Go's `*_test.go` convention):**
 
-- The model must be an **exported struct** (`User`, not `user`).
-- It must live in an importable **non-`main`** package inside your Go module.
-- Both value receivers (`func (User) Migrate(...)`) and pointer receivers (`func (*User) Migrate(...)`) are discovered.
+- Only files ending in **`_migrate.go`** (strictly `*_migrate.go`) are scanned.
+- Only top-level (non-method, non-generic) exported functions named **`Migrate`** or **`Migrate<X>...`** (where the character immediately after `Migrate` is not lowercase—e.g. `MigrateUsers`, `Migrate_users`, `Migrate2FA`; names like `Migrated` are ignored) with signature **`func(*mkit.TableBuilder)`** are discovered.
+- Unexported helper functions in the same file (for example, `func addTimestamps(t *mkit.TableBuilder)`) are ignored silently.
+- Files must live in an importable **non-`main`** package inside your Go module.
 - Columns are **nullable by default** unless `.NotNull()` or `.PrimaryKey()` is called.
 
 ### 3. Inspect and generate your first changelog
 
-Verify that `mkit` discovers and validates your models (add `--verbose` to also print the collected schema YAML):
+Verify that `mkit` discovers and validates your migrators (add `--verbose` to also print the collected schema YAML):
 
 ```bash
 mkit inspect
@@ -253,7 +236,7 @@ t.StringColumn("slug").
 Example using generated columns:
 
 ```go
-func (OrderItem) Migrate(t *mkit.TableBuilder) {
+func MigrateOrderItems(t *mkit.TableBuilder) {
 	t.TableName("order_items")
 	t.Int64Column("id").PrimaryKey().AutoIncrement(true)
 	t.DecimalColumn("unit_price", 10, 2).NotNull()
@@ -282,7 +265,7 @@ Available referential actions: `mkit.NoAction`, `mkit.Restrict`, `mkit.Cascade`,
 Passing an empty name (`""`) generates a deterministic default name (for column-only indexes; expression indexes require an explicit name):
 
 ```go
-func (Membership) Migrate(t *mkit.TableBuilder) {
+func MigrateMemberships(t *mkit.TableBuilder) {
 	t.TableName("memberships")
 	t.Int64Column("org_id").NotNull().References("orgs", "id").OnDelete(mkit.Cascade)
 	t.Int64Column("user_id").NotNull().References("users", "id").OnDelete(mkit.Cascade)
@@ -339,7 +322,7 @@ Available `*IndexBuilder` methods:
 
 ### Interactive Rename Detection
 
-Because Go models only declare their current state, removing column `full_name` and adding `display_name` is inherently ambiguous (was it a rename or a drop + add?).
+Because Go migrators only declare their current state, removing column `full_name` and adding `display_name` is inherently ambiguous (was it a rename or a drop + add?).
 
 Whenever `mkit generate` sees both removed and newly added table or column names, it asks interactively:
 
@@ -358,15 +341,15 @@ In non-interactive scripts or CI, pass `--no-prompt` to skip prompts and treat u
 Generated YAML files include a reminder header with these rules:
 
 - **Before applying:** You may review and hand-edit the YAML file (for example, adjusting a default or constraint). `mkit` decodes YAML with strict field checking (`KnownFields`), so typos are caught immediately on load or replay.
-- **After applying:** **Do not edit** a changelog that has already been applied to a database. `mkit` stores a SHA-256 checksum of each file's bytes and fails with `ErrChecksumMismatch` if an applied file is modified. Instead, update your Go model and run `mkit generate <name>` to create a new migration.
-- **Keep models and changelogs aligned:** If a pre-apply edit changes the resulting schema, make the matching change in your Go `Migrator` model. Otherwise `mkit check` / `Runner.CheckSync` will report drift, and the next `mkit generate` will emit corrective operations.
+- **After applying:** **Do not edit** a changelog that has already been applied to a database. `mkit` stores a SHA-256 checksum of each file's bytes and fails with `ErrChecksumMismatch` if an applied file is modified. Instead, update your Go `Migrator` function and run `mkit generate <name>` to create a new migration.
+- **Keep migrators and changelogs aligned:** If a pre-apply edit changes the resulting schema, make the matching change in your Go `Migrator` function. Otherwise `mkit check` / `Runner.CheckSync` will report drift, and the next `mkit generate` will emit corrective operations.
 
 ### Custom `raw_sql` & Non-Transactional Migrations
 
 For data backfills, Row-Level Security (RLS) policies, extensions, triggers, views, or statements PostgreSQL forbids inside a transaction, you can use `type: raw_sql` either **standalone** or **inline** between generated schema operations:
 
 ```bash
-# Create a numbered raw_sql template (defaults to transactional: true) without scanning Go models:
+# Create a numbered raw_sql template (defaults to transactional: true) without scanning Go migrators:
 mkit generate enable_users_rls --empty
 ```
 
@@ -392,7 +375,7 @@ operations:
   - `down: [...]` — runs those statements on rollback.
   - `down: []` — explicit reversible no-op on rollback.
   - `down` omitted — marks the migration **irreversible** (`mkit down` / `Runner.Down` fail with `ErrIrreversibleMigration`; `mkit preview <version>` still renders UP SQL and `--down` prints `-- IRREVERSIBLE:`).
-- **Rule:** Do not use `raw_sql` to create, alter, or drop tables/columns managed by your Go `Migrator` models, since `Replay` does not parse raw SQL into schema state.
+- **Rule:** Do not use `raw_sql` to create, alter, or drop tables/columns managed by your Go `Migrator` functions, since `Replay` does not parse raw SQL into schema state.
 
 ### Numbering Styles
 
@@ -422,10 +405,10 @@ migrations_dir: ./migrations
 # File prefix style: "sequential" (default) or "timestamp".
 numbering: sequential
 
-# Go package patterns scanned for exported mkit.Migrator structs (default: ["."]).
+# Go package patterns scanned for *_migrate.go Migrate* functions (default: ["."]).
 packages:
-  - ./internal/models
-  - ./internal/billing/models
+  - ./internal/schema
+  - ./internal/billing/schema
 
 # Environment variable holding the database DSN (overridable via --dsn).
 dsn_env: DATABASE_URL
@@ -448,16 +431,16 @@ Raw DSNs are never printed in error messages or written to temporary harness fil
 
 ## CLI Reference (`cmd/mkit`)
 
-| Command                  | Purpose                                                                          | Touches DB?      | Runs Go models? |
-| ------------------------ | -------------------------------------------------------------------------------- | ---------------- | --------------- |
-| `mkit init`              | Create `mkit.config.yml` and migrations directory                                | No               | No              |
-| `mkit inspect`           | List discovered `Migrator` models and validate schema (`--verbose` prints schema YAML) | No               | Yes             |
-| `mkit generate <name>`   | Diff models against changelogs and write next YAML file (`--empty` creates a `raw_sql` template; aliases: `gen`, `diff`) | No               | Yes (unless `--empty`) |
-| `mkit preview <version>` | Print rendered UP SQL (`--down` also prints inferred DOWN SQL)                   | No               | No              |
-| `mkit check`             | Verify Go models match stored YAML changelogs (non-zero exit on drift)           | Only with `--db` | Yes             |
-| `mkit up`                | Apply pending YAML changelogs (`--steps N` to limit, `--force` to bypass checksum mismatches) | Yes              | No              |
-| `mkit down [steps]`      | Roll back last `N` applied migrations (default `1`, `--force` to bypass checksum mismatches)  | Yes              | No              |
-| `mkit status`            | Print `VERSION / NAME / STATE / APPLIED AT` table                                | Yes (read-only)  | No              |
+| Command                  | Purpose                                                                          | Touches DB?      | Runs Go migrators? |
+| ------------------------ | -------------------------------------------------------------------------------- | ---------------- | ------------------ |
+| `mkit init`              | Create `mkit.config.yml` and migrations directory                                | No               | No                 |
+| `mkit inspect`           | List discovered `Migrator` functions and validate schema (`--verbose` prints schema YAML) | No               | Yes                |
+| `mkit generate <name>`   | Diff migrators against changelogs and write next YAML file (`--empty` creates a `raw_sql` template; aliases: `gen`, `diff`) | No               | Yes (unless `--empty`) |
+| `mkit preview <version>` | Print rendered UP SQL (`--down` also prints inferred DOWN SQL)                   | No               | No                 |
+| `mkit check`             | Verify Go migrators match stored YAML changelogs (non-zero exit on drift)        | Only with `--db` | Yes                |
+| `mkit up`                | Apply pending YAML changelogs (`--steps N` to limit, `--force` to bypass checksum mismatches) | Yes              | No                 |
+| `mkit down [steps]`      | Roll back last `N` applied migrations (default `1`, `--force` to bypass checksum mismatches)  | Yes              | No                 |
+| `mkit status`            | Print `VERSION / NAME / STATE / APPLIED AT` table                                | Yes (read-only)  | No                 |
 
 ### Common CLI Workflows
 
@@ -465,10 +448,10 @@ Raw DSNs are never printed in error messages or written to temporary harness fil
 # Preview what a new migration would contain without writing a file
 mkit generate add_user_bio --dry-run
 
-# CI check: fail if Go models drifted from YAML changelogs (no DB required)
+# CI check: fail if Go migrators drifted from YAML changelogs (no DB required)
 mkit check --verbose
 
-# Full sync check against a live database (DB <-> Changelogs AND Changelogs <-> Models)
+# Full sync check against a live database (DB <-> Changelogs AND Changelogs <-> Migrators)
 mkit check --db --dsn "$DATABASE_URL"
 
 # Apply only the next 1 pending migration
@@ -515,7 +498,7 @@ import (
 	"github.com/is-adjekofori/mkit/dialect/postgres"
 	_ "github.com/jackc/pgx/v5/stdlib"
 
-	"myapp/internal/models"
+	"myapp/internal/schema"
 )
 
 //go:embed migrations/*.yml
@@ -544,12 +527,12 @@ func main() {
 		log.Fatal(err)
 	}
 
-	runner, err := mkit.NewRunnerFS(provider, migFS, models.User{}, models.Post{})
+	runner, err := mkit.NewRunnerFS(provider, migFS, schema.MigrateUsers, schema.MigratePosts)
 	if err != nil {
 		log.Fatal(err)
 	}
-	// You can also register additional models later:
-	// runner.Register(models.Comment{})
+	// You can also register additional migrators later:
+	// runner.Register(schema.MigrateComments)
 
 	// 3. Apply all pending migrations (or use runner.UpN(ctx, 1) / runner.Down(ctx, 1);
 	//    pass mkit.WithForce() to bypass ErrChecksumMismatch on already-applied files).
@@ -561,7 +544,7 @@ func main() {
 		log.Printf("applied %s_%s (%d statements)", m.Version, m.Name, len(m.Statements))
 	}
 
-	// 4. Verify DB, YAML changelogs, and Go models are all in sync.
+	// 4. Verify DB, YAML changelogs, and Go migrators are all in sync.
 	//    Use runner.CheckDBSync(ctx) if you only want to verify DB <-> changelogs.
 	if err := runner.CheckSync(ctx); err != nil {
 		var syncErr *mkit.SyncError
@@ -578,28 +561,28 @@ func main() {
 
 ### Offline Drift Test in `go test`
 
-Catch ungenerated model changes or out-of-sync hand-edited YAML files right inside `go test ./...` — no database needed:
+Catch ungenerated schema changes or out-of-sync hand-edited YAML files right inside `go test ./...` — no database needed:
 
 ```go
-package models_test
+package schema_test
 
 import (
 	"testing"
 
 	"github.com/is-adjekofori/mkit"
-	"myapp/internal/models"
+	"myapp/internal/schema"
 )
 
 func TestMigrationsInSync(t *testing.T) {
 	report, err := mkit.CheckDriftDir("../../migrations",
-		models.User{},
-		models.Post{},
+		schema.MigrateUsers,
+		schema.MigratePosts,
 	)
 	if err != nil {
 		t.Fatalf("check schema drift: %v", err)
 	}
 	if err := report.Err(); err != nil {
-		t.Fatalf("models drifted from YAML changelogs:\n%v", err)
+		t.Fatalf("migrators drifted from YAML changelogs:\n%v", err)
 	}
 }
 ```
@@ -607,10 +590,10 @@ func TestMigrationsInSync(t *testing.T) {
 ### Offline SQL Preview & Low-Level Primitives
 
 - `mkit.Preview(migFS, postgres.New(), "0001")` / `mkit.PreviewDir("./migrations", postgres.New(), "0001")` / `runner.Preview("0001")` — Returns `*mkit.MigrationPreview` containing both `.Up` and `.Down` SQL slices without opening a DB connection.
-- `mkit.Collect(models...)` — Validates and normalizes `Migrator` models into a `*mkit.Schema`.
+- `mkit.Collect(migrators...)` — Validates and normalizes `Migrator` functions into a `*mkit.Schema`.
 - `mkit.Diff(prev, next, resolver)` — Produces an upward `*mkit.Changelog` (pass `mkit.NewPromptResolver(os.Stdin, os.Stdout)` for interactive rename resolution or `nil` for non-interactive drops).
 - `mkit.Apply(base, cl)` / `mkit.Replay(changelogs...)` — Applies changelogs in memory to validate or reconstruct schema state.
-- `mkit.Generate(dir, name, models, resolver, opts)` — Programmatic equivalent of `mkit generate`.
+- `mkit.Generate(dir, name, migrators, resolver, opts)` — Programmatic equivalent of `mkit generate`.
 
 ---
 
@@ -663,8 +646,8 @@ All exported errors can be checked with `errors.Is`:
 
 | Error Sentinel           | When It Occurs                                                                                                                                                                    |
 | ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ErrInvalidSchema`       | Invalid `Migrator` declaration (missing table name, duplicate columns/indexes, unknown FK target, circular FK dependency) or `Runner.CheckSync` called with no registered models. |
-| `ErrNoChanges`           | `Diff` or `Generate` found no schema differences between existing changelogs and models.                                                                                          |
+| `ErrInvalidSchema`       | Invalid `Migrator` declaration (missing table name, duplicate columns/indexes, unknown FK target, circular FK dependency) or `Runner.CheckSync` called with no registered migrators. |
+| `ErrNoChanges`           | `Diff` or `Generate` found no schema differences between existing changelogs and migrators.                                                                                          |
 | `ErrInvalidOperation`    | Malformed YAML changelog, invalid hand-edited operation during `Apply`/`Replay`, invalid step count (`<= 0`), or unsupported column/operation option.                             |
 | `ErrUnknownDialect`      | Dialect name not registered or cannot be inferred from the DSN.                                                                                                                   |
 | `ErrUnknownProvider`     | Provider name not registered when calling `OpenProvider`.                                                                                                                         |
@@ -675,7 +658,7 @@ All exported errors can be checked with `errors.Is`:
 | `ErrIrreversibleMigration` | Attempting to render or run a rollback for a changelog containing an irreversible `raw_sql` operation (omitted `down`).                                                           |
 | `ErrNotSynced`           | Always wrapped by `*SyncError` returned from `Runner.CheckSync` / `Runner.CheckDBSync`.                                                                                           |
 | `ErrPendingMigrations`   | Wrapped by `*SyncError` when unapplied YAML changelogs exist.                                                                                                                     |
-| `ErrSchemaDrift`         | Returned by `DriftReport.Err()` and wrapped by `*SyncError` when Go models differ from replayed YAML changelogs.                                                                  |
+| `ErrSchemaDrift`         | Returned by `DriftReport.Err()` and wrapped by `*SyncError` when Go migrators differ from replayed YAML changelogs.                                                                  |
 
 ---
 

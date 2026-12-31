@@ -8,6 +8,16 @@ Import paths:
 
 ---
 
+## Core Migrator Type
+
+```go
+type Migrator func(t *TableBuilder)
+```
+
+Plain functions such as `func MigrateUsers(t *mkit.TableBuilder)` are directly assignable to `mkit.Migrator` without casting.
+
+---
+
 ## Column Types (`*mkit.TableBuilder`)
 
 All column methods return `*mkit.ColumnBuilder`. Columns are nullable by default.
@@ -95,14 +105,14 @@ Index names must be unique across the entire schema.
 provider, err := postgres.NewProvider(db) // or mysql.NewProvider(db) / sqlite.NewProvider(db); db is any *sql.DB
 
 // Folder on disk ("" defaults to "./migrations"):
-runner, err := mkit.NewRunner(provider, "./migrations", models.User{}, models.Post{})
+runner, err := mkit.NewRunner(provider, "./migrations", schema.MigrateUsers, schema.MigratePosts)
 
 // Or embedded //go:embed filesystem:
 //go:embed migrations/*.yml
 var migrationsFS embed.FS
 migFS, err := fs.Sub(migrationsFS, "migrations")
-runner, err := mkit.NewRunnerFS(provider, migFS, models.User{}, models.Post{})
-// Optional chaining: runner.Register(models.Comment{})
+runner, err := mkit.NewRunnerFS(provider, migFS, schema.MigrateUsers, schema.MigratePosts)
+// Optional chaining: runner.Register(schema.MigrateComments)
 
 applied, err := runner.Up(ctx)       // apply all pending migrations (pass mkit.WithForce() to bypass checksum mismatches)
 applied, err := runner.UpN(ctx, 1)   // apply at most N pending migrations (accepts ...mkit.RunOption)
@@ -110,8 +120,8 @@ rolled, err  := runner.Down(ctx, 1)  // roll back last N applied migrations (acc
 rows, err    := runner.Status(ctx)   // read-only status (applied/pending/checksum_mismatch/missing_file)
 prev, err    := runner.Preview("0001") // offline UP + DOWN SQL for version "0001"
 
-err = runner.CheckSync(ctx)   // verify DB <-> changelogs AND changelogs <-> models
-err = runner.CheckDBSync(ctx) // verify DB <-> changelogs only (no models required)
+err = runner.CheckSync(ctx)   // verify DB <-> changelogs AND changelogs <-> migrators
+err = runner.CheckDBSync(ctx) // verify DB <-> changelogs only (no migrators required)
 ```
 
 `CheckSync` / `CheckDBSync` return `*mkit.SyncError` wrapping `ErrNotSynced` (plus `ErrPendingMigrations` and/or `ErrSchemaDrift` as applicable).
@@ -119,8 +129,8 @@ err = runner.CheckDBSync(ctx) // verify DB <-> changelogs only (no models requir
 ### Offline Drift Check (`go test`)
 
 ```go
-report, err := mkit.CheckDriftDir("../../migrations", models.User{}, models.Post{})
-// Or from an fs.FS: mkit.CheckDrift(migFS, models.User{}, models.Post{})
+report, err := mkit.CheckDriftDir("../../migrations", schema.MigrateUsers, schema.MigratePosts)
+// Or from an fs.FS: mkit.CheckDrift(migFS, schema.MigrateUsers, schema.MigratePosts)
 if err != nil {
 	t.Fatal(err)
 }
@@ -132,10 +142,10 @@ if err := report.Err(); err != nil { // wraps mkit.ErrSchemaDrift
 ### Low-Level Primitives
 
 - `mkit.Preview(migFS, dialect, version)` / `mkit.PreviewDir(dir, dialect, version)` (pass `postgres.New()`, `mysql.New()`, or `sqlite.New()`) → `*mkit.MigrationPreview` (`.Up`, `.Down`, `.DownErr`, `.Transactional`, `.Filename`, `.Version`, `.Name`).
-- `mkit.Collect(models...)` → `(*mkit.Schema, error)`
+- `mkit.Collect(migrators...)` → `(*mkit.Schema, error)`
 - `mkit.Diff(prev, next, resolver)` → `(*mkit.Changelog, error)` (`nil` resolver treats unmatched removals as drops; `mkit.NewPromptResolver(os.Stdin, os.Stdout)` prompts interactively).
 - `mkit.Apply(base, cl)` / `mkit.Replay(changelogs...)` / `mkit.StepChangelog(cl, prev)`
-- `mkit.Generate(dir, name, models, resolver, opts)` / `mkit.GenerateEmpty(dir, name, opts)`
+- `mkit.Generate(dir, name, migrators, resolver, opts)` / `mkit.GenerateEmpty(dir, name, opts)`
 
 ---
 
@@ -143,8 +153,8 @@ if err := report.Err(); err != nil { // wraps mkit.ErrSchemaDrift
 
 | Sentinel | Meaning |
 | --- | --- |
-| `ErrInvalidSchema` | Invalid `Migrator` declaration or `Runner.CheckSync` with no models registered |
-| `ErrNoChanges` | `Diff` / `Generate` found no differences between changelogs and models |
+| `ErrInvalidSchema` | Invalid `Migrator` declaration or `Runner.CheckSync` with no migrators registered |
+| `ErrNoChanges` | `Diff` / `Generate` found no differences between changelogs and migrators |
 | `ErrInvalidOperation` | Invalid YAML changelog operation, bad step count (`<= 0`), or unsupported dialect option |
 | `ErrUnknownDialect` | Dialect name not registered or cannot be inferred from DSN |
 | `ErrUnknownProvider` | Provider name not registered when opening via `OpenProvider` |
@@ -155,4 +165,4 @@ if err := report.Err(); err != nil { // wraps mkit.ErrSchemaDrift
 | `ErrIrreversibleMigration` | Rollback rendered or executed for a changelog with an irreversible `raw_sql` operation (omitted `down`) |
 | `ErrNotSynced` | Always wrapped by `*SyncError` from `CheckSync` / `CheckDBSync` |
 | `ErrPendingMigrations` | Wrapped by `*SyncError` when unapplied changelogs exist |
-| `ErrSchemaDrift` | Returned by `DriftReport.Err()` and wrapped by `*SyncError` on model/changelog drift |
+| `ErrSchemaDrift` | Returned by `DriftReport.Err()` and wrapped by `*SyncError` on migrator/changelog drift |

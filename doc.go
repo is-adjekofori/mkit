@@ -1,15 +1,10 @@
-// Package mkit provides a declarative SQL schema and migration toolkit for Go
-// domain models.
+// Package mkit provides a declarative SQL schema and migration toolkit for Go.
 //
-// Models describe only their current database table state by implementing
-// [Migrator]:
+// Tables declare only their current database schema via [Migrator] functions
+// placed in *_migrate.go files:
 //
-//	type User struct {
-//		ID    int64
-//		Email string
-//	}
-//
-//	func (User) Migrate(t *mkit.TableBuilder) {
+//	// user_migrate.go
+//	func MigrateUsers(t *mkit.TableBuilder) {
 //		t.TableName("users")
 //		t.Int64Column("id").PrimaryKey().AutoIncrement(false)
 //		t.StringColumn("email").NotNull().Unique().MaxLen(255)
@@ -19,7 +14,7 @@
 // [ColumnBuilder.PrimaryKey] is called.
 //
 // Core workflow:
-//   - [Collect] validates and normalizes [Migrator] models into a vendor-neutral [Schema].
+//   - [Collect] validates and normalizes [Migrator] functions into a vendor-neutral [Schema].
 //   - [Diff] compares schemas (with an optional [RenameResolver] such as
 //     [NewPromptResolver]) and emits an upward-only, editable YAML [Changelog].
 //   - [Apply], [Replay], and [StepChangelog] validate and reconstruct schema state
@@ -32,7 +27,7 @@
 //     github.com/is-adjekofori/mkit/dialect/sqlite).
 //   - [Runner] applies ([Runner.Up], [Runner.UpN]), rolls back ([Runner.Down]),
 //     inspects ([Runner.Status]), previews ([Runner.Preview]), and verifies
-//     database and model synchronization ([Runner.CheckSync], [Runner.CheckDBSync]).
-//   - [CheckDrift] and [CheckDriftDir] detect offline drift between Go models and
-//     stored YAML changelogs.
+//     database and migrator synchronization ([Runner.CheckSync], [Runner.CheckDBSync]).
+//   - [CheckDrift] and [CheckDriftDir] detect offline drift between Go migrators
+//     and stored YAML changelogs.
 package mkit

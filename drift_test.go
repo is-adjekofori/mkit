@@ -14,23 +14,23 @@ import (
 func TestCheckDrift_InSyncIncludingColumnOrder(t *testing.T) {
 	dir := t.TempDir()
 
-	v1 := migratorFunc(func(t *mkit.TableBuilder) {
+	v1 := func(t *mkit.TableBuilder) {
 		t.TableName("users")
 		t.Int64Column("id").PrimaryKey().AutoIncrement(false)
 		t.StringColumn("email").NotNull().Unique().MaxLen(255)
 		t.StringColumn("bio")
-	})
+	}
 	if _, err := mkit.Generate(dir, "init", []mkit.Migrator{v1}, nil, mkit.GenerateOptions{}); err != nil {
 		t.Fatalf("Generate: %v", err)
 	}
 
 	// Same schema, reordered column declarations -> must still be in sync.
-	v1Reordered := migratorFunc(func(t *mkit.TableBuilder) {
+	v1Reordered := func(t *mkit.TableBuilder) {
 		t.TableName("users")
 		t.Int64Column("id").PrimaryKey().AutoIncrement(false)
 		t.StringColumn("bio")
 		t.StringColumn("email").NotNull().Unique().MaxLen(255)
-	})
+	}
 
 	report, err := mkit.CheckDriftDir(dir, v1Reordered)
 	if err != nil {
@@ -49,10 +49,10 @@ func TestCheckDrift_InSyncIncludingColumnOrder(t *testing.T) {
 
 func TestCheckDriftDir_NonExistentDirDetectsMissingTables(t *testing.T) {
 	missingDir := filepath.Join(t.TempDir(), "does_not_exist")
-	user := migratorFunc(func(t *mkit.TableBuilder) {
+	user := func(t *mkit.TableBuilder) {
 		t.TableName("users")
 		t.Int64Column("id").PrimaryKey()
-	})
+	}
 
 	report, err := mkit.CheckDriftDir(missingDir, user)
 	if err != nil {
@@ -64,7 +64,7 @@ func TestCheckDriftDir_NonExistentDirDetectsMissingTables(t *testing.T) {
 	if !errors.Is(report.Err(), mkit.ErrSchemaDrift) {
 		t.Fatalf("expected ErrSchemaDrift, got %v", report.Err())
 	}
-	if !strings.Contains(report.String(), `table "users" exists in models`) {
+	if !strings.Contains(report.String(), `table "users" exists in migrators`) {
 		t.Fatalf("unexpected report:\n%s", report.String())
 	}
 }
@@ -72,7 +72,7 @@ func TestCheckDriftDir_NonExistentDirDetectsMissingTables(t *testing.T) {
 func TestCheckDrift_UngeneratedModelEditsAndConstraintDiffs(t *testing.T) {
 	dir := t.TempDir()
 
-	usersV1 := migratorFunc(func(t *mkit.TableBuilder) {
+	usersV1 := func(t *mkit.TableBuilder) {
 		t.TableName("users")
 		t.Int64Column("id").PrimaryKey().AutoIncrement(false)
 		t.StringColumn("email").MaxLen(120)
@@ -81,12 +81,12 @@ func TestCheckDrift_UngeneratedModelEditsAndConstraintDiffs(t *testing.T) {
 		t.Unique("uq_users_email", "email")
 		t.Check("chk_users_age", "age >= 0")
 		t.Index("idx_users_role", "role")
-	})
-	postsV1 := migratorFunc(func(t *mkit.TableBuilder) {
+	}
+	postsV1 := func(t *mkit.TableBuilder) {
 		t.TableName("posts")
 		t.Int64Column("id").PrimaryKey()
 		t.Int64Column("user_id").NotNull().References("users", "id").OnDelete(mkit.Restrict)
-	})
+	}
 
 	if _, err := mkit.Generate(dir, "init", []mkit.Migrator{usersV1, postsV1}, nil, mkit.GenerateOptions{}); err != nil {
 		t.Fatalf("Generate: %v", err)
@@ -99,7 +99,7 @@ func TestCheckDrift_UngeneratedModelEditsAndConstraintDiffs(t *testing.T) {
 	// - drop age column (with check constraint updated)
 	// - modify unique, check, index, and FK action
 	// - add new table "tags"
-	usersV2 := migratorFunc(func(t *mkit.TableBuilder) {
+	usersV2 := func(t *mkit.TableBuilder) {
 		t.TableName("users")
 		t.Int64Column("id").PrimaryKey().AutoIncrement(false)
 		t.StringColumn("email").NotNull().MaxLen(255)
@@ -108,17 +108,17 @@ func TestCheckDrift_UngeneratedModelEditsAndConstraintDiffs(t *testing.T) {
 		t.Unique("uq_users_email", "email", "phone")
 		t.Check("chk_users_age", "length(email) > 3")
 		t.UniqueIndex("idx_users_role", "role", "email")
-	})
-	postsV2 := migratorFunc(func(t *mkit.TableBuilder) {
+	}
+	postsV2 := func(t *mkit.TableBuilder) {
 		t.TableName("posts")
 		t.Int64Column("id").PrimaryKey()
 		t.Int64Column("user_id").NotNull().References("users", "id").OnDelete(mkit.Cascade)
-	})
-	tagsV2 := migratorFunc(func(t *mkit.TableBuilder) {
+	}
+	tagsV2 := func(t *mkit.TableBuilder) {
 		t.TableName("tags")
 		t.Int64Column("id").PrimaryKey()
 		t.StringColumn("name").NotNull().Index()
-	})
+	}
 
 	report, err := mkit.CheckDriftDir(dir, usersV2, postsV2, tagsV2)
 	if err != nil {
@@ -130,11 +130,11 @@ func TestCheckDrift_UngeneratedModelEditsAndConstraintDiffs(t *testing.T) {
 
 	out := report.String()
 	wantSnippets := []string{
-		`table "tags" exists in models`,
+		`table "tags" exists in migrators`,
 		`table "users": column "email" differs (max_len: 120 -> 255, not_null: false -> true)`,
 		`table "users": column "role" differs (enum_values: [user admin] -> [user admin owner])`,
-		`table "users": column "phone" (string(32)) exists in models but is missing from changelogs`,
-		`table "users": column "age" exists in changelogs but is missing from models`,
+		`table "users": column "phone" (string(32)) exists in migrators but is missing from changelogs`,
+		`table "users": column "age" exists in changelogs but is missing from migrators`,
 		`table "users": unique constraint "uq_users_email" differs`,
 		`table "users": check constraint "chk_users_age" differs`,
 		`table "users": index "idx_users_role" differs`,
@@ -155,11 +155,11 @@ func TestCheckDrift_UngeneratedModelEditsAndConstraintDiffs(t *testing.T) {
 func TestCheckDrift_HandEditedChangelogDivergenceAndInvalidYAML(t *testing.T) {
 	dir := t.TempDir()
 
-	user := migratorFunc(func(t *mkit.TableBuilder) {
+	user := func(t *mkit.TableBuilder) {
 		t.TableName("users")
 		t.Int64Column("id").PrimaryKey()
 		t.StringColumn("email").NotNull().MaxLen(255)
-	})
+	}
 	cf, err := mkit.Generate(dir, "init", []mkit.Migrator{user}, nil, mkit.GenerateOptions{})
 	if err != nil {
 		t.Fatalf("Generate: %v", err)
@@ -195,11 +195,11 @@ func TestCheckDrift_HandEditedChangelogDivergenceAndInvalidYAML(t *testing.T) {
 }
 
 func TestCheckDrift_MapFS(t *testing.T) {
-	user := migratorFunc(func(t *mkit.TableBuilder) {
+	user := func(t *mkit.TableBuilder) {
 		t.TableName("users")
 		t.Int64Column("id").PrimaryKey()
 		t.StringColumn("name").NotNull()
-	})
+	}
 
 	schema, err := mkit.Collect(user)
 	if err != nil {
@@ -246,25 +246,25 @@ func TestCheckDrift_MapFS(t *testing.T) {
 func TestCheckDrift_GeneratedColumns(t *testing.T) {
 	dir := t.TempDir()
 
-	v1 := migratorFunc(func(t *mkit.TableBuilder) {
+	v1 := func(t *mkit.TableBuilder) {
 		t.TableName("products")
 		t.Int64Column("id").PrimaryKey().AutoIncrement(false)
 		t.DecimalColumn("price", 10, 2).NotNull()
 		t.IntColumn("qty").NotNull()
 		t.DecimalColumn("total", 12, 2).GeneratedStored("price * qty").NotNull()
-	})
+	}
 	if _, err := mkit.Generate(dir, "init", []mkit.Migrator{v1}, nil, mkit.GenerateOptions{}); err != nil {
 		t.Fatalf("Generate: %v", err)
 	}
 
 	// Changing AutoIncrement strictness and generated expression reports concise attribute-level drift.
-	v2 := migratorFunc(func(t *mkit.TableBuilder) {
+	v2 := func(t *mkit.TableBuilder) {
 		t.TableName("products")
 		t.Int64Column("id").PrimaryKey().AutoIncrement(true)
 		t.DecimalColumn("price", 10, 2).NotNull()
 		t.IntColumn("qty").NotNull()
 		t.DecimalColumn("total", 12, 2).GeneratedStored("price * qty * 1.1").NotNull()
-	})
+	}
 	report, err := mkit.CheckDriftDir(dir, v2)
 	if err != nil {
 		t.Fatalf("CheckDriftDir v2: %v", err)
@@ -286,7 +286,7 @@ func TestCheckDrift_GeneratedColumns(t *testing.T) {
 func TestCheckDrift_AdvancedIndexes(t *testing.T) {
 	dir := t.TempDir()
 
-	v1 := migratorFunc(func(t *mkit.TableBuilder) {
+	v1 := func(t *mkit.TableBuilder) {
 		t.TableName("posts")
 		t.Int64Column("id").PrimaryKey()
 		t.Int64Column("user_id").NotNull()
@@ -299,13 +299,13 @@ func TestCheckDrift_AdvancedIndexes(t *testing.T) {
 		t.Index("idx_posts_feed", "user_id", "created_at")
 		t.UniqueIndex("uidx_posts_slug", "slug")
 		t.Index("idx_posts_meta", "metadata").Method(mkit.IndexGIN)
-	})
+	}
 	if _, err := mkit.Generate(dir, "init", []mkit.Migrator{v1}, nil, mkit.GenerateOptions{}); err != nil {
 		t.Fatalf("Generate: %v", err)
 	}
 
 	// Equivalent fluent Col() + explicit IndexBTree must report zero drift.
-	v1Equiv := migratorFunc(func(t *mkit.TableBuilder) {
+	v1Equiv := func(t *mkit.TableBuilder) {
 		t.TableName("posts")
 		t.Int64Column("id").PrimaryKey()
 		t.Int64Column("user_id").NotNull()
@@ -318,7 +318,7 @@ func TestCheckDrift_AdvancedIndexes(t *testing.T) {
 		t.Index("idx_posts_feed").Col("user_id").Col("created_at").Method(mkit.IndexBTree)
 		t.UniqueIndex("uidx_posts_slug").Col("slug")
 		t.Index("idx_posts_meta", "metadata").Method(mkit.IndexGIN)
-	})
+	}
 	report, err := mkit.CheckDriftDir(dir, v1Equiv)
 	if err != nil {
 		t.Fatalf("CheckDriftDir equiv: %v", err)
@@ -328,7 +328,7 @@ func TestCheckDrift_AdvancedIndexes(t *testing.T) {
 	}
 
 	// Evolving index options reports readable diff summaries.
-	v2 := migratorFunc(func(t *mkit.TableBuilder) {
+	v2 := func(t *mkit.TableBuilder) {
 		t.TableName("posts")
 		t.Int64Column("id").PrimaryKey()
 		t.Int64Column("user_id").NotNull()
@@ -349,7 +349,7 @@ func TestCheckDrift_AdvancedIndexes(t *testing.T) {
 		t.Index("idx_posts_meta", "metadata").
 			Method(mkit.IndexGIN).
 			OpClass("jsonb_path_ops")
-	})
+	}
 	report, err = mkit.CheckDriftDir(dir, v2)
 	if err != nil {
 		t.Fatalf("CheckDriftDir v2: %v", err)
@@ -359,9 +359,9 @@ func TestCheckDrift_AdvancedIndexes(t *testing.T) {
 	}
 	out := report.String()
 	for _, want := range []string{
-		`index "idx_posts_feed" differs (index (user_id, created_at) in changelogs -> index (user_id, created_at DESC NULLS LAST) INCLUDE (title) WHERE deleted_at IS NULL in models)`,
-		`index "uidx_posts_slug" differs (unique index (slug) in changelogs -> unique index ((lower(slug))) NULLS NOT DISTINCT in models)`,
-		`index "idx_posts_meta" differs (index USING gin (metadata) in changelogs -> index USING gin (metadata jsonb_path_ops) in models)`,
+		`index "idx_posts_feed" differs (index (user_id, created_at) in changelogs -> index (user_id, created_at DESC NULLS LAST) INCLUDE (title) WHERE deleted_at IS NULL in migrators)`,
+		`index "uidx_posts_slug" differs (unique index (slug) in changelogs -> unique index ((lower(slug))) NULLS NOT DISTINCT in migrators)`,
+		`index "idx_posts_meta" differs (index USING gin (metadata) in changelogs -> index USING gin (metadata jsonb_path_ops) in migrators)`,
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("drift report missing %q\nfull report:\n%s", want, out)
@@ -372,12 +372,12 @@ func TestCheckDrift_AdvancedIndexes(t *testing.T) {
 func TestCheckDrift_RawSQLNoDrift(t *testing.T) {
 	dir := t.TempDir()
 
-	v1 := migratorFunc(func(t *mkit.TableBuilder) {
+	v1 := func(t *mkit.TableBuilder) {
 		t.TableName("users")
 		t.Int64Column("id").PrimaryKey()
 		t.StringColumn("first_name").NotNull()
 		t.StringColumn("last_name").NotNull()
-	})
+	}
 	if _, err := mkit.Generate(dir, "init", []mkit.Migrator{v1}, nil, mkit.GenerateOptions{}); err != nil {
 		t.Fatalf("Generate v1: %v", err)
 	}
@@ -426,13 +426,13 @@ func TestCheckDrift_RawSQLNoDrift(t *testing.T) {
 		t.Fatalf("SaveChangelog add_display_name: %v", err)
 	}
 
-	v2 := migratorFunc(func(t *mkit.TableBuilder) {
+	v2 := func(t *mkit.TableBuilder) {
 		t.TableName("users")
 		t.Int64Column("id").PrimaryKey()
 		t.StringColumn("first_name").NotNull()
 		t.StringColumn("last_name").NotNull()
 		t.StringColumn("display_name").NotNull()
-	})
+	}
 	report, err := mkit.CheckDriftDir(dir, v2)
 	if err != nil {
 		t.Fatalf("CheckDriftDir: %v", err)

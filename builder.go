@@ -6,15 +6,15 @@ import (
 	"strings"
 )
 
-// Migrator is implemented by domain models that declare their current database
-// table schema.
+// Migrator declares the current database table schema on t.
 //
-// Implementations should describe only the model's current state (table name,
+// Implementations should describe only the table's current state (table name,
 // columns, constraints, foreign keys, and indexes) rather than imperative
 // migration steps.
-type Migrator interface {
-	Migrate(t *TableBuilder)
-}
+//
+// The mkit CLI discovers exported Migrate* functions matching this signature
+// inside *_migrate.go files across configured packages.
+type Migrator func(t *TableBuilder)
 
 // TableBuilder declares the current schema state of a single database table.
 //
@@ -36,7 +36,7 @@ type TableBuilder struct {
 	errs        []error
 }
 
-// TableName sets the SQL table name for this model.
+// TableName sets the SQL table name for this table.
 func (tb *TableBuilder) TableName(name string) {
 	tb.name = strings.TrimSpace(name)
 }

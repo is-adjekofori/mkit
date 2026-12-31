@@ -10,10 +10,6 @@ import (
 	"github.com/is-adjekofori/mkit/dialect/mysql"
 )
 
-type migratorFunc func(t *mkit.TableBuilder)
-
-func (fn migratorFunc) Migrate(t *mkit.TableBuilder) { fn(t) }
-
 type stubResolver struct {
 	tableRenames  map[string]string
 	columnRenames map[string]map[string]string
@@ -146,16 +142,16 @@ func TestInitialCreateTableUpAndDown(t *testing.T) {
 	d := mysql.New()
 
 	v1 := mustCollect(t,
-		migratorFunc(func(t *mkit.TableBuilder) {
+		func(t *mkit.TableBuilder) {
 			t.TableName("users")
-			t.Int64Column("id").PrimaryKey().AutoIncrement(true) // strict ignored by MySQL
+			t.Int64Column("id").PrimaryKey().AutoIncrement(true)
 			t.StringColumn("email").NotNull().Unique().MaxLen(255)
 			t.EnumColumn("role", "user", "admin", "owner's").NotNull().Default("'user'")
 			t.DateTimeColumn("created_at").NotNull().Default("CURRENT_TIMESTAMP(6)")
 			t.IntColumn("age").Check("age >= 0")
 			t.Check("chk_users_valid", "char_length(email) > 3")
-		}),
-		migratorFunc(func(t *mkit.TableBuilder) {
+		},
+		func(t *mkit.TableBuilder) {
 			t.TableName("jobs")
 			t.Int64Column("id").PrimaryKey().AutoIncrement(false)
 			t.Int64Column("client_id").NotNull().Index().References("users", "id").OnDelete(mkit.Cascade).OnUpdate(mkit.NoAction)
@@ -163,7 +159,7 @@ func TestInitialCreateTableUpAndDown(t *testing.T) {
 			t.DecimalColumn("budget", 12, 2)
 			t.Unique("uq_jobs_client_title", "client_id", "title")
 			t.UniqueIndex("uidx_jobs_title", "title")
-		}),
+		},
 	)
 
 	cl, err := mkit.Diff(nil, v1, nil)
@@ -224,20 +220,20 @@ func TestInitialCreateTableUpAndDown(t *testing.T) {
 func TestRenameTableAndColumnConstraintPropagation(t *testing.T) {
 	d := mysql.New()
 
-	prev := mustCollect(t, migratorFunc(func(t *mkit.TableBuilder) {
+	prev := mustCollect(t, func(t *mkit.TableBuilder) {
 		t.TableName("users")
 		t.Int64Column("id").PrimaryKey().AutoIncrement(false)
 		t.StringColumn("email").NotNull().Unique().MaxLen(255)
 		t.EnumColumn("role", "user", "admin").NotNull()
 		t.IntColumn("score").Check("score >= 0")
-	}))
-	next := mustCollect(t, migratorFunc(func(t *mkit.TableBuilder) {
+	})
+	next := mustCollect(t, func(t *mkit.TableBuilder) {
 		t.TableName("accounts")
 		t.Int64Column("id").PrimaryKey().AutoIncrement(false)
 		t.StringColumn("contact_email").NotNull().Unique().MaxLen(255)
 		t.EnumColumn("role", "user", "admin").NotNull()
 		t.IntColumn("score").Check("score >= 0")
-	}))
+	})
 
 	resolver := &stubResolver{
 		tableRenames: map[string]string{"users": "accounts"},
@@ -291,16 +287,16 @@ func TestRenameTableAndColumnConstraintPropagation(t *testing.T) {
 func TestRenameEnumColumnDropsAndReaddsCheck(t *testing.T) {
 	d := mysql.New()
 
-	prev := mustCollect(t, migratorFunc(func(t *mkit.TableBuilder) {
+	prev := mustCollect(t, func(t *mkit.TableBuilder) {
 		t.TableName("users")
 		t.Int64Column("id").PrimaryKey()
 		t.EnumColumn("role", "user", "admin").NotNull()
-	}))
-	next := mustCollect(t, migratorFunc(func(t *mkit.TableBuilder) {
+	})
+	next := mustCollect(t, func(t *mkit.TableBuilder) {
 		t.TableName("users")
 		t.Int64Column("id").PrimaryKey()
 		t.EnumColumn("account_role", "user", "admin").NotNull()
-	}))
+	})
 
 	cl, err := mkit.Diff(prev, next, &stubResolver{
 		columnRenames: map[string]map[string]string{"users": {"role": "account_role"}},
@@ -340,16 +336,16 @@ func TestAlterColumnGranularity(t *testing.T) {
 	d := mysql.New()
 
 	t.Run("toggle NotNull emits MODIFY COLUMN", func(t *testing.T) {
-		prev := mustCollect(t, migratorFunc(func(t *mkit.TableBuilder) {
+		prev := mustCollect(t, func(t *mkit.TableBuilder) {
 			t.TableName("users")
 			t.Int64Column("id").PrimaryKey()
 			t.StringColumn("bio")
-		}))
-		next := mustCollect(t, migratorFunc(func(t *mkit.TableBuilder) {
+		})
+		next := mustCollect(t, func(t *mkit.TableBuilder) {
 			t.TableName("users")
 			t.Int64Column("id").PrimaryKey()
 			t.StringColumn("bio").NotNull()
-		}))
+		})
 
 		cl, _ := mkit.Diff(prev, next, nil)
 		up, err := d.RenderUp(cl, prev)
@@ -370,14 +366,14 @@ func TestAlterColumnGranularity(t *testing.T) {
 	})
 
 	t.Run("change MaxLen emits MODIFY COLUMN without compatibility note", func(t *testing.T) {
-		prev := mustCollect(t, migratorFunc(func(t *mkit.TableBuilder) {
+		prev := mustCollect(t, func(t *mkit.TableBuilder) {
 			t.TableName("users")
 			t.StringColumn("code").MaxLen(16)
-		}))
-		next := mustCollect(t, migratorFunc(func(t *mkit.TableBuilder) {
+		})
+		next := mustCollect(t, func(t *mkit.TableBuilder) {
 			t.TableName("users")
 			t.StringColumn("code").MaxLen(64)
-		}))
+		})
 
 		cl, _ := mkit.Diff(prev, next, nil)
 		up, err := d.RenderUp(cl, prev)
@@ -397,14 +393,14 @@ func TestAlterColumnGranularity(t *testing.T) {
 	})
 
 	t.Run("change base ColumnType drops check before MODIFY and emits note", func(t *testing.T) {
-		prev := mustCollect(t, migratorFunc(func(t *mkit.TableBuilder) {
+		prev := mustCollect(t, func(t *mkit.TableBuilder) {
 			t.TableName("metrics")
 			t.StringColumn("val").MaxLen(16).Default("'0'").Check("val <> ''")
-		}))
-		next := mustCollect(t, migratorFunc(func(t *mkit.TableBuilder) {
+		})
+		next := mustCollect(t, func(t *mkit.TableBuilder) {
 			t.TableName("metrics")
 			t.IntColumn("val").NotNull().Default("0").Check("val >= 0")
-		}))
+		})
 
 		cl, _ := mkit.Diff(prev, next, nil)
 		up, err := d.RenderUp(cl, prev)
@@ -437,14 +433,14 @@ func TestAlterColumnGranularity(t *testing.T) {
 	})
 
 	t.Run("AutoIncrementStrict-only change emits zero statements (no empty query)", func(t *testing.T) {
-		prev := mustCollect(t, migratorFunc(func(t *mkit.TableBuilder) {
+		prev := mustCollect(t, func(t *mkit.TableBuilder) {
 			t.TableName("users")
 			t.Int64Column("id").PrimaryKey().AutoIncrement(false)
-		}))
-		next := mustCollect(t, migratorFunc(func(t *mkit.TableBuilder) {
+		})
+		next := mustCollect(t, func(t *mkit.TableBuilder) {
 			t.TableName("users")
 			t.Int64Column("id").PrimaryKey().AutoIncrement(true)
-		}))
+		})
 
 		cl, err := mkit.Diff(prev, next, nil)
 		if err != nil {
@@ -467,16 +463,16 @@ func TestAlterColumnGranularity(t *testing.T) {
 	})
 
 	t.Run("evolve enum values and toggle unique", func(t *testing.T) {
-		prev := mustCollect(t, migratorFunc(func(t *mkit.TableBuilder) {
+		prev := mustCollect(t, func(t *mkit.TableBuilder) {
 			t.TableName("orders")
 			t.EnumColumn("status", "pending", "paid").NotNull()
 			t.StringColumn("ref").MaxLen(64).Unique()
-		}))
-		next := mustCollect(t, migratorFunc(func(t *mkit.TableBuilder) {
+		})
+		next := mustCollect(t, func(t *mkit.TableBuilder) {
 			t.TableName("orders")
 			t.EnumColumn("status", "pending", "paid", "refunded").NotNull()
 			t.StringColumn("ref").MaxLen(64)
-		}))
+		})
 
 		cl, _ := mkit.Diff(prev, next, nil)
 		up, err := d.RenderUp(cl, prev)
@@ -511,24 +507,24 @@ func TestDropTableAndDropColumnWithChecksAndRollbackWarnings(t *testing.T) {
 	d := mysql.New()
 
 	prev := mustCollect(t,
-		migratorFunc(func(t *mkit.TableBuilder) {
+		func(t *mkit.TableBuilder) {
 			t.TableName("users")
 			t.Int64Column("id").PrimaryKey().AutoIncrement(false)
 			t.StringColumn("legacy_code").MaxLen(32).Unique().Default("'n/a'").Check("char_length(legacy_code) > 0")
 			t.EnumColumn("legacy_tier", "free", "pro")
-		}),
-		migratorFunc(func(t *mkit.TableBuilder) {
+		},
+		func(t *mkit.TableBuilder) {
 			t.TableName("temp_logs")
 			t.Int64Column("id").PrimaryKey()
 			t.StringColumn("msg").NotNull().MaxLen(255)
 			t.Index("idx_temp_logs_msg", "msg")
-		}),
+		},
 	)
 	next := mustCollect(t,
-		migratorFunc(func(t *mkit.TableBuilder) {
+		func(t *mkit.TableBuilder) {
 			t.TableName("users")
 			t.Int64Column("id").PrimaryKey().AutoIncrement(false)
-		}),
+		},
 	)
 
 	cl, err := mkit.Diff(prev, next, nil)
@@ -581,12 +577,12 @@ func TestAllConstraintOperationsUpAndDown(t *testing.T) {
 	d := mysql.New()
 
 	prev := mustCollect(t,
-		migratorFunc(func(t *mkit.TableBuilder) {
+		func(t *mkit.TableBuilder) {
 			t.TableName("users")
 			t.Int64Column("id").PrimaryKey()
 			t.StringColumn("email").NotNull().MaxLen(255)
-		}),
-		migratorFunc(func(t *mkit.TableBuilder) {
+		},
+		func(t *mkit.TableBuilder) {
 			t.TableName("items")
 			t.Int64Column("id").PrimaryKey().AutoIncrement(false)
 			t.Int64Column("user_id").NotNull().References("users", "id").ConstraintName("fk_items_user").OnDelete(mkit.Restrict)
@@ -595,16 +591,16 @@ func TestAllConstraintOperationsUpAndDown(t *testing.T) {
 			t.Unique("uq_items_sku", "sku")
 			t.Check("chk_items_qty", "qty >= 0")
 			t.Index("idx_items_user", "user_id")
-		}),
+		},
 	)
 
 	next := mustCollect(t,
-		migratorFunc(func(t *mkit.TableBuilder) {
+		func(t *mkit.TableBuilder) {
 			t.TableName("users")
 			t.Int64Column("id").PrimaryKey()
 			t.StringColumn("email").NotNull().MaxLen(255)
-		}),
-		migratorFunc(func(t *mkit.TableBuilder) {
+		},
+		func(t *mkit.TableBuilder) {
 			t.TableName("items")
 			t.Int64Column("id").NotNull()
 			t.Int64Column("user_id").NotNull().References("users", "id").ConstraintName("fk_items_user").OnDelete(mkit.Cascade)
@@ -614,7 +610,7 @@ func TestAllConstraintOperationsUpAndDown(t *testing.T) {
 			t.Unique("uq_items_sku", "user_id", "sku")
 			t.Check("chk_items_qty", "qty > 0")
 			t.UniqueIndex("idx_items_user", "user_id", "sku")
-		}),
+		},
 	)
 
 	cl, err := mkit.Diff(prev, next, nil)
@@ -688,14 +684,14 @@ func TestGeneratedColumns_CreateAndAlterTransitions(t *testing.T) {
 	d := mysql.New()
 
 	t.Run("CREATE TABLE with stored, virtual, and auto_increment columns", func(t *testing.T) {
-		next := mustCollect(t, migratorFunc(func(t *mkit.TableBuilder) {
+		next := mustCollect(t, func(t *mkit.TableBuilder) {
 			t.TableName("order_items")
 			t.Int64Column("id").PrimaryKey().AutoIncrement(true)
 			t.DecimalColumn("price", 10, 2).NotNull()
 			t.IntColumn("qty").NotNull()
 			t.DecimalColumn("total", 12, 2).GeneratedStored("price * qty").NotNull()
 			t.StringColumn("tier").MaxLen(32).GeneratedVirtual("CASE WHEN qty >= 10 THEN 'bulk' ELSE 'standard' END")
-		}))
+		})
 		cl, err := mkit.Diff(nil, next, nil)
 		if err != nil {
 			t.Fatalf("Diff: %v", err)
@@ -720,20 +716,20 @@ func TestGeneratedColumns_CreateAndAlterTransitions(t *testing.T) {
 	})
 
 	t.Run("same storage expression change uses MODIFY COLUMN in place", func(t *testing.T) {
-		prev := mustCollect(t, migratorFunc(func(t *mkit.TableBuilder) {
+		prev := mustCollect(t, func(t *mkit.TableBuilder) {
 			t.TableName("items")
 			t.Int64Column("id").PrimaryKey()
 			t.DecimalColumn("price", 10, 2).NotNull()
 			t.IntColumn("qty").NotNull()
 			t.DecimalColumn("total", 12, 2).GeneratedStored("price * qty").NotNull()
-		}))
-		next := mustCollect(t, migratorFunc(func(t *mkit.TableBuilder) {
+		})
+		next := mustCollect(t, func(t *mkit.TableBuilder) {
 			t.TableName("items")
 			t.Int64Column("id").PrimaryKey()
 			t.DecimalColumn("price", 10, 2).NotNull()
 			t.IntColumn("qty").NotNull()
 			t.DecimalColumn("total", 12, 2).GeneratedStored("price * qty * 1.1").NotNull()
-		}))
+		})
 		cl, err := mkit.Diff(prev, next, nil)
 		if err != nil {
 			t.Fatalf("Diff: %v", err)
@@ -763,18 +759,18 @@ func TestGeneratedColumns_CreateAndAlterTransitions(t *testing.T) {
 	})
 
 	t.Run("STORED to VIRTUAL recreates column with warning", func(t *testing.T) {
-		prev := mustCollect(t, migratorFunc(func(t *mkit.TableBuilder) {
+		prev := mustCollect(t, func(t *mkit.TableBuilder) {
 			t.TableName("items")
 			t.Int64Column("id").PrimaryKey()
 			t.IntColumn("a").NotNull()
 			t.IntColumn("b").GeneratedStored("a * 2").NotNull()
-		}))
-		next := mustCollect(t, migratorFunc(func(t *mkit.TableBuilder) {
+		})
+		next := mustCollect(t, func(t *mkit.TableBuilder) {
 			t.TableName("items")
 			t.Int64Column("id").PrimaryKey()
 			t.IntColumn("a").NotNull()
 			t.IntColumn("b").GeneratedVirtual("a * 2").NotNull()
-		}))
+		})
 		cl, _ := mkit.Diff(prev, next, nil)
 
 		up, err := d.RenderUp(cl, prev)
@@ -800,22 +796,22 @@ func TestGeneratedColumns_CreateAndAlterTransitions(t *testing.T) {
 	})
 
 	t.Run("generated to regular recreates column while preserving dependent index and unique", func(t *testing.T) {
-		prev := mustCollect(t, migratorFunc(func(t *mkit.TableBuilder) {
+		prev := mustCollect(t, func(t *mkit.TableBuilder) {
 			t.TableName("users")
 			t.Int64Column("id").PrimaryKey()
 			t.StringColumn("first_name").NotNull().MaxLen(64)
 			t.StringColumn("last_name").NotNull().MaxLen(64)
 			t.StringColumn("full_name").MaxLen(128).GeneratedStored("concat(first_name, ' ', last_name)").NotNull().Index()
 			t.Unique("uq_users_full_name", "full_name")
-		}))
-		next := mustCollect(t, migratorFunc(func(t *mkit.TableBuilder) {
+		})
+		next := mustCollect(t, func(t *mkit.TableBuilder) {
 			t.TableName("users")
 			t.Int64Column("id").PrimaryKey()
 			t.StringColumn("first_name").NotNull().MaxLen(64)
 			t.StringColumn("last_name").NotNull().MaxLen(64)
 			t.StringColumn("full_name").MaxLen(128).NotNull().Index()
 			t.Unique("uq_users_full_name", "full_name")
-		}))
+		})
 		cl, _ := mkit.Diff(prev, next, nil)
 
 		up, err := d.RenderUp(cl, prev)
@@ -845,16 +841,16 @@ func TestGeneratedColumns_CreateAndAlterTransitions(t *testing.T) {
 	})
 
 	t.Run("generated PK column converted to AutoIncrement adds PK before AUTO_INCREMENT", func(t *testing.T) {
-		prev := mustCollect(t, migratorFunc(func(t *mkit.TableBuilder) {
+		prev := mustCollect(t, func(t *mkit.TableBuilder) {
 			t.TableName("events")
 			t.Int64Column("seed").NotNull()
 			t.Int64Column("id").PrimaryKey().GeneratedStored("seed * 10")
-		}))
-		next := mustCollect(t, migratorFunc(func(t *mkit.TableBuilder) {
+		})
+		next := mustCollect(t, func(t *mkit.TableBuilder) {
 			t.TableName("events")
 			t.Int64Column("seed").NotNull()
 			t.Int64Column("id").PrimaryKey().AutoIncrement(false)
-		}))
+		})
 		cl, _ := mkit.Diff(prev, next, nil)
 
 		up, err := d.RenderUp(cl, prev)
@@ -886,10 +882,10 @@ func TestKeyColumnRejections(t *testing.T) {
 		{
 			name: "unbounded TEXT primary key",
 			build: func() (*mkit.Changelog, *mkit.Schema) {
-				s := mustCollect(t, migratorFunc(func(t *mkit.TableBuilder) {
+				s := mustCollect(t, func(t *mkit.TableBuilder) {
 					t.TableName("t")
 					t.StringColumn("id").PrimaryKey()
-				}))
+				})
 				cl, _ := mkit.Diff(nil, s, nil)
 				return cl, nil
 			},
@@ -898,11 +894,11 @@ func TestKeyColumnRejections(t *testing.T) {
 		{
 			name: "unbounded TEXT column unique",
 			build: func() (*mkit.Changelog, *mkit.Schema) {
-				s := mustCollect(t, migratorFunc(func(t *mkit.TableBuilder) {
+				s := mustCollect(t, func(t *mkit.TableBuilder) {
 					t.TableName("t")
 					t.Int64Column("id").PrimaryKey()
 					t.StringColumn("email").Unique()
-				}))
+				})
 				cl, _ := mkit.Diff(nil, s, nil)
 				return cl, nil
 			},
@@ -911,12 +907,12 @@ func TestKeyColumnRejections(t *testing.T) {
 		{
 			name: "unbounded TEXT table unique",
 			build: func() (*mkit.Changelog, *mkit.Schema) {
-				s := mustCollect(t, migratorFunc(func(t *mkit.TableBuilder) {
+				s := mustCollect(t, func(t *mkit.TableBuilder) {
 					t.TableName("t")
 					t.Int64Column("id").PrimaryKey()
 					t.StringColumn("code")
 					t.Unique("uq_t_code", "code")
-				}))
+				})
 				cl, _ := mkit.Diff(nil, s, nil)
 				return cl, nil
 			},
@@ -925,11 +921,11 @@ func TestKeyColumnRejections(t *testing.T) {
 		{
 			name: "unbounded TEXT index",
 			build: func() (*mkit.Changelog, *mkit.Schema) {
-				s := mustCollect(t, migratorFunc(func(t *mkit.TableBuilder) {
+				s := mustCollect(t, func(t *mkit.TableBuilder) {
 					t.TableName("t")
 					t.Int64Column("id").PrimaryKey()
 					t.StringColumn("slug").Index()
-				}))
+				})
 				cl, _ := mkit.Diff(nil, s, nil)
 				return cl, nil
 			},
@@ -939,15 +935,15 @@ func TestKeyColumnRejections(t *testing.T) {
 			name: "unbounded TEXT foreign key",
 			build: func() (*mkit.Changelog, *mkit.Schema) {
 				s := mustCollect(t,
-					migratorFunc(func(t *mkit.TableBuilder) {
+					func(t *mkit.TableBuilder) {
 						t.TableName("parents")
 						t.StringColumn("code").MaxLen(32).PrimaryKey()
-					}),
-					migratorFunc(func(t *mkit.TableBuilder) {
+					},
+					func(t *mkit.TableBuilder) {
 						t.TableName("children")
 						t.Int64Column("id").PrimaryKey()
 						t.StringColumn("parent_code").References("parents", "code")
-					}),
+					},
 				)
 				cl, _ := mkit.Diff(nil, s, nil)
 				return cl, nil
@@ -957,11 +953,11 @@ func TestKeyColumnRejections(t *testing.T) {
 		{
 			name: "LONGBLOB in index",
 			build: func() (*mkit.Changelog, *mkit.Schema) {
-				s := mustCollect(t, migratorFunc(func(t *mkit.TableBuilder) {
+				s := mustCollect(t, func(t *mkit.TableBuilder) {
 					t.TableName("t")
 					t.Int64Column("id").PrimaryKey()
 					t.BytesColumn("blob").Index()
-				}))
+				})
 				cl, _ := mkit.Diff(nil, s, nil)
 				return cl, nil
 			},
@@ -970,11 +966,11 @@ func TestKeyColumnRejections(t *testing.T) {
 		{
 			name: "JSON in plain index",
 			build: func() (*mkit.Changelog, *mkit.Schema) {
-				s := mustCollect(t, migratorFunc(func(t *mkit.TableBuilder) {
+				s := mustCollect(t, func(t *mkit.TableBuilder) {
 					t.TableName("t")
 					t.Int64Column("id").PrimaryKey()
 					t.JSONColumn("meta").Index()
-				}))
+				})
 				cl, _ := mkit.Diff(nil, s, nil)
 				return cl, nil
 			},
@@ -983,16 +979,16 @@ func TestKeyColumnRejections(t *testing.T) {
 		{
 			name: "AlterColumn widening indexed VARCHAR to unbounded TEXT",
 			build: func() (*mkit.Changelog, *mkit.Schema) {
-				prev := mustCollect(t, migratorFunc(func(t *mkit.TableBuilder) {
+				prev := mustCollect(t, func(t *mkit.TableBuilder) {
 					t.TableName("t")
 					t.Int64Column("id").PrimaryKey()
 					t.StringColumn("slug").MaxLen(128).Index()
-				}))
-				next := mustCollect(t, migratorFunc(func(t *mkit.TableBuilder) {
+				})
+				next := mustCollect(t, func(t *mkit.TableBuilder) {
 					t.TableName("t")
 					t.Int64Column("id").PrimaryKey()
 					t.StringColumn("slug").Index()
-				}))
+				})
 				cl, _ := mkit.Diff(prev, next, nil)
 				return cl, prev
 			},
@@ -1021,7 +1017,7 @@ func TestRender_AdvancedIndexes(t *testing.T) {
 	d := mysql.New()
 
 	t.Run("supported MySQL 8.0+ index features", func(t *testing.T) {
-		schema := mustCollect(t, migratorFunc(func(t *mkit.TableBuilder) {
+		schema := mustCollect(t, func(t *mkit.TableBuilder) {
 			t.TableName("posts")
 			t.Int64Column("id").PrimaryKey()
 			t.Int64Column("user_id").NotNull()
@@ -1045,10 +1041,9 @@ func TestRender_AdvancedIndexes(t *testing.T) {
 				Col("user_id").
 				Expr("lower(email)")
 
-			// JSON functional index via Expr is valid in MySQL 8.0+.
 			t.Index("idx_posts_meta_role").
 				Expr("CAST(metadata->>'$.role' AS CHAR(32))")
-		}))
+		})
 
 		cl, err := mkit.Diff(nil, schema, nil)
 		if err != nil {
@@ -1088,13 +1083,13 @@ func TestRender_AdvancedIndexes(t *testing.T) {
 	})
 
 	t.Run("PostgreSQL-only index clauses rejected loudly", func(t *testing.T) {
-		base := mustCollect(t, migratorFunc(func(t *mkit.TableBuilder) {
+		base := mustCollect(t, func(t *mkit.TableBuilder) {
 			t.TableName("posts")
 			t.Int64Column("id").PrimaryKey()
 			t.StringColumn("slug").MaxLen(128)
 			t.StringColumn("title").MaxLen(255)
 			t.DateTimeColumn("deleted_at")
-		}))
+		})
 
 		cases := []struct {
 			name    string
@@ -1185,12 +1180,12 @@ func TestRender_AdvancedIndexes(t *testing.T) {
 
 func TestRender_RawSQL(t *testing.T) {
 	d := mysql.New()
-	base := mustCollect(t, migratorFunc(func(t *mkit.TableBuilder) {
+	base := mustCollect(t, func(t *mkit.TableBuilder) {
 		t.TableName("users")
 		t.Int64Column("id").PrimaryKey()
 		t.StringColumn("first_name").NotNull().MaxLen(64)
 		t.StringColumn("last_name").NotNull().MaxLen(64)
-	}))
+	})
 
 	t.Run("mysql and mariadb dialect aliases with reversible down", func(t *testing.T) {
 		cl := &mkit.Changelog{

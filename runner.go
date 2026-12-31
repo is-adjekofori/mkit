@@ -41,31 +41,31 @@ type MigrationStatus struct {
 // Runner orchestrates YAML changelogs against a [Provider], delegating all
 // database communication and applied-history persistence to the Provider.
 type Runner struct {
-	provider Provider
-	fsys     fs.FS
-	models   []Migrator
+	provider  Provider
+	fsys      fs.FS
+	migrators []Migrator
 }
 
 // NewRunner constructs a [Runner] backed by provider and the YAML changelog
 // directory at dir (defaulting to [DefaultMigrationsDir] when dir is empty).
-// Optional models may be supplied for [Runner.CheckSync] or added later via
+// Optional migrators may be supplied for [Runner.CheckSync] or added later via
 // [Runner.Register].
 //
 // For embedded or custom filesystems (such as //go:embed or [fstest.MapFS]),
 // use [NewRunnerFS].
-func NewRunner(provider Provider, dir string, models ...Migrator) (*Runner, error) {
+func NewRunner(provider Provider, dir string, migrators ...Migrator) (*Runner, error) {
 	dir = strings.TrimSpace(dir)
 	if dir == "" {
 		dir = DefaultMigrationsDir
 	}
-	return NewRunnerFS(provider, os.DirFS(dir), models...)
+	return NewRunnerFS(provider, os.DirFS(dir), migrators...)
 }
 
 // NewRunnerFS constructs a [Runner] backed by provider and an [io/fs.FS]
 // containing numbered YAML changelog files (for example, an //go:embed FS or
-// [os.DirFS]). Optional models may be supplied for [Runner.CheckSync] or added
-// later via [Runner.Register].
-func NewRunnerFS(provider Provider, fsys fs.FS, models ...Migrator) (*Runner, error) {
+// [os.DirFS]). Optional migrators may be supplied for [Runner.CheckSync] or
+// added later via [Runner.Register].
+func NewRunnerFS(provider Provider, fsys fs.FS, migrators ...Migrator) (*Runner, error) {
 	if provider == nil {
 		return nil, errors.New("mkit: nil provider (pass an explicit Provider such as postgres.NewProvider(db))")
 	}
@@ -73,17 +73,17 @@ func NewRunnerFS(provider Provider, fsys fs.FS, models ...Migrator) (*Runner, er
 		return nil, errors.New("mkit: nil changelog filesystem")
 	}
 	return &Runner{
-		provider: provider,
-		fsys:     fsys,
-		models:   slices.Clone(models),
+		provider:  provider,
+		fsys:      fsys,
+		migrators: slices.Clone(migrators),
 	}, nil
 }
 
-// Register appends one or more domain models implementing [Migrator] to the
-// runner for schema drift checks performed by [Runner.CheckSync]. It returns r
-// so calls can be chained during application setup.
-func (r *Runner) Register(models ...Migrator) *Runner {
-	r.models = append(r.models, models...)
+// Register appends one or more [Migrator] functions to the runner for schema
+// drift checks performed by [Runner.CheckSync]. It returns r so calls can be
+// chained during application setup.
+func (r *Runner) Register(migrators ...Migrator) *Runner {
+	r.migrators = append(r.migrators, migrators...)
 	return r
 }
 

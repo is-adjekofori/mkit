@@ -83,7 +83,7 @@ func assertDiffRoundTrip(t *testing.T, prev, next *mkit.Schema, resolver mkit.Re
 }
 
 func TestDiff_InitialSchemaAndNoChanges(t *testing.T) {
-	v1 := mustCollect(t, sampleInvoice{}, &sampleJob{}, sampleUser{})
+	v1 := mustCollect(t, sampleInvoice, sampleJob, sampleUser)
 
 	cl := assertDiffRoundTrip(t, nil, v1, nil)
 	if cl.Version != mkit.ChangelogVersion {
@@ -124,18 +124,18 @@ func TestDiff_InitialSchemaAndNoChanges(t *testing.T) {
 }
 
 func TestDiff_ColumnReorderingProducesNoChanges(t *testing.T) {
-	v1 := mustCollect(t, migratorFunc(func(t *mkit.TableBuilder) {
+	v1 := mustCollect(t, func(t *mkit.TableBuilder) {
 		t.TableName("users")
 		t.Int64Column("id").PrimaryKey()
 		t.StringColumn("email").NotNull()
 		t.StringColumn("name")
-	}))
-	v2 := mustCollect(t, migratorFunc(func(t *mkit.TableBuilder) {
+	})
+	v2 := mustCollect(t, func(t *mkit.TableBuilder) {
 		t.TableName("users")
 		t.Int64Column("id").PrimaryKey()
 		t.StringColumn("name")
 		t.StringColumn("email").NotNull()
-	}))
+	})
 
 	if _, err := mkit.Diff(v1, v2, nil); !errors.Is(err, mkit.ErrNoChanges) {
 		t.Fatalf("reordered columns Diff err = %v, want ErrNoChanges", err)
@@ -145,13 +145,13 @@ func TestDiff_ColumnReorderingProducesNoChanges(t *testing.T) {
 func TestDiff_DefensiveRename_AddedLargerThanRemoved(t *testing.T) {
 	// User's exact example: 2 columns renamed + 3 columns added
 	// => removed set K has 2 items, unknown/added set U has 5 items (|U| > |K|).
-	prev := mustCollect(t, migratorFunc(func(t *mkit.TableBuilder) {
+	prev := mustCollect(t, func(t *mkit.TableBuilder) {
 		t.TableName("users")
 		t.Int64Column("id").PrimaryKey()
 		t.StringColumn("old_a")
 		t.StringColumn("old_b")
-	}))
-	next := mustCollect(t, migratorFunc(func(t *mkit.TableBuilder) {
+	})
+	next := mustCollect(t, func(t *mkit.TableBuilder) {
 		t.TableName("users")
 		t.Int64Column("id").PrimaryKey()
 		t.StringColumn("new_a")
@@ -159,7 +159,7 @@ func TestDiff_DefensiveRename_AddedLargerThanRemoved(t *testing.T) {
 		t.StringColumn("added_1")
 		t.StringColumn("added_2")
 		t.StringColumn("added_3")
-	}))
+	})
 
 	resolver := &stubResolver{
 		columnRenames: map[string]map[string]string{
@@ -205,19 +205,19 @@ func TestDiff_DefensiveRename_AddedSmallerThanRemoved_ShortCircuits(t *testing.T
 	// When the first removed column ("a") claims the only candidate ("renamed_a"),
 	// remaining removed columns ("b", "c", "d") must automatically become drops
 	// with NO further resolver prompts.
-	prev := mustCollect(t, migratorFunc(func(t *mkit.TableBuilder) {
+	prev := mustCollect(t, func(t *mkit.TableBuilder) {
 		t.TableName("users")
 		t.Int64Column("id").PrimaryKey()
 		t.StringColumn("a")
 		t.StringColumn("b")
 		t.StringColumn("c")
 		t.StringColumn("d")
-	}))
-	next := mustCollect(t, migratorFunc(func(t *mkit.TableBuilder) {
+	})
+	next := mustCollect(t, func(t *mkit.TableBuilder) {
 		t.TableName("users")
 		t.Int64Column("id").PrimaryKey()
 		t.StringColumn("renamed_a")
-	}))
+	})
 
 	resolver := &stubResolver{
 		columnRenames: map[string]map[string]string{
@@ -253,18 +253,18 @@ func TestDiff_DefensiveRename_AddedSmallerThanRemoved_ShortCircuits(t *testing.T
 
 func TestDiff_DefensiveRename_EqualCardinality_MixedDropAndRename(t *testing.T) {
 	// |U| == |K| == 2: one renamed, one dropped + one newly added.
-	prev := mustCollect(t, migratorFunc(func(t *mkit.TableBuilder) {
+	prev := mustCollect(t, func(t *mkit.TableBuilder) {
 		t.TableName("users")
 		t.Int64Column("id").PrimaryKey()
 		t.StringColumn("bio")
 		t.StringColumn("legacy")
-	}))
-	next := mustCollect(t, migratorFunc(func(t *mkit.TableBuilder) {
+	})
+	next := mustCollect(t, func(t *mkit.TableBuilder) {
 		t.TableName("users")
 		t.Int64Column("id").PrimaryKey()
-		t.StringColumn("about").NotNull() // renamed AND altered to NotNull!
+		t.StringColumn("about").NotNull()
 		t.StringColumn("website")
-	}))
+	})
 
 	resolver := &stubResolver{
 		columnRenames: map[string]map[string]string{
@@ -291,31 +291,31 @@ func TestDiff_DefensiveRename_EqualCardinality_MixedDropAndRename(t *testing.T) 
 
 func TestDiff_TableRenamePreservesIncomingFKAndAppliesInnerChanges(t *testing.T) {
 	prev := mustCollect(t,
-		migratorFunc(func(t *mkit.TableBuilder) {
+		func(t *mkit.TableBuilder) {
 			t.TableName("users")
 			t.Int64Column("id").PrimaryKey().AutoIncrement(false)
 			t.StringColumn("bio")
 			t.Index("idx_users_bio", "bio")
-		}),
-		migratorFunc(func(t *mkit.TableBuilder) {
+		},
+		func(t *mkit.TableBuilder) {
 			t.TableName("jobs")
 			t.Int64Column("id").PrimaryKey().AutoIncrement(false)
 			t.Int64Column("owner_id").NotNull().References("users", "id").ConstraintName("fk_jobs_owner").OnDelete(mkit.Cascade)
-		}),
+		},
 	)
 
 	next := mustCollect(t,
-		migratorFunc(func(t *mkit.TableBuilder) {
+		func(t *mkit.TableBuilder) {
 			t.TableName("accounts")
 			t.Int64Column("id").PrimaryKey().AutoIncrement(false)
 			t.StringColumn("about").NotNull()
 			t.Index("idx_accounts_about", "about")
-		}),
-		migratorFunc(func(t *mkit.TableBuilder) {
+		},
+		func(t *mkit.TableBuilder) {
 			t.TableName("jobs")
 			t.Int64Column("id").PrimaryKey().AutoIncrement(false)
 			t.Int64Column("owner_id").NotNull().References("accounts", "id").ConstraintName("fk_jobs_owner").OnDelete(mkit.Cascade)
-		}),
+		},
 	)
 
 	resolver := &stubResolver{
@@ -337,16 +337,16 @@ func TestDiff_TableRenamePreservesIncomingFKAndAppliesInnerChanges(t *testing.T)
 }
 
 func TestDiff_NilResolverDefaultsToDropAndAdd(t *testing.T) {
-	prev := mustCollect(t, migratorFunc(func(t *mkit.TableBuilder) {
+	prev := mustCollect(t, func(t *mkit.TableBuilder) {
 		t.TableName("old_tbl")
 		t.Int64Column("id").PrimaryKey()
 		t.StringColumn("a")
-	}))
-	next := mustCollect(t, migratorFunc(func(t *mkit.TableBuilder) {
+	})
+	next := mustCollect(t, func(t *mkit.TableBuilder) {
 		t.TableName("new_tbl")
 		t.Int64Column("id").PrimaryKey()
 		t.StringColumn("b")
-	}))
+	})
 
 	cl := assertDiffRoundTrip(t, prev, next, nil)
 
@@ -361,16 +361,16 @@ func TestDiff_NilResolverDefaultsToDropAndAdd(t *testing.T) {
 }
 
 func TestDiff_ResolverErrors(t *testing.T) {
-	prev := mustCollect(t, migratorFunc(func(t *mkit.TableBuilder) {
+	prev := mustCollect(t, func(t *mkit.TableBuilder) {
 		t.TableName("users")
 		t.Int64Column("id").PrimaryKey()
 		t.StringColumn("old_col")
-	}))
-	next := mustCollect(t, migratorFunc(func(t *mkit.TableBuilder) {
+	})
+	next := mustCollect(t, func(t *mkit.TableBuilder) {
 		t.TableName("users")
 		t.Int64Column("id").PrimaryKey()
 		t.StringColumn("new_col")
-	}))
+	})
 
 	t.Run("invalid column candidate", func(t *testing.T) {
 		res := &stubResolver{
@@ -394,10 +394,10 @@ func TestDiff_ResolverErrors(t *testing.T) {
 	})
 
 	t.Run("invalid table candidate", func(t *testing.T) {
-		nextTbl := mustCollect(t, migratorFunc(func(t *mkit.TableBuilder) {
+		nextTbl := mustCollect(t, func(t *mkit.TableBuilder) {
 			t.TableName("accounts")
 			t.Int64Column("id").PrimaryKey()
-		}))
+		})
 		res := &stubResolver{
 			tableRenames: map[string]string{"users": "not_a_candidate"},
 		}
@@ -410,7 +410,7 @@ func TestDiff_ResolverErrors(t *testing.T) {
 
 func TestDiff_ComplexOrderingEdgeCases(t *testing.T) {
 	t.Run("drop child and parent tables in reverse topological order", func(t *testing.T) {
-		prev := mustCollect(t, sampleInvoice{}, &sampleJob{}, sampleUser{})
+		prev := mustCollect(t, sampleInvoice, sampleJob, sampleUser)
 		cl := assertDiffRoundTrip(t, prev, nil, nil)
 
 		var dropped []string
@@ -426,72 +426,72 @@ func TestDiff_ComplexOrderingEdgeCases(t *testing.T) {
 	})
 
 	t.Run("new table references newly-added column on existing table AND existing table adds FK to new table", func(t *testing.T) {
-		prev := mustCollect(t, migratorFunc(func(t *mkit.TableBuilder) {
+		prev := mustCollect(t, func(t *mkit.TableBuilder) {
 			t.TableName("users")
 			t.Int64Column("id").PrimaryKey()
-		}))
+		})
 		next := mustCollect(t,
-			migratorFunc(func(t *mkit.TableBuilder) {
+			func(t *mkit.TableBuilder) {
 				t.TableName("users")
 				t.Int64Column("id").PrimaryKey()
 				t.UUIDColumn("ext_id").NotNull().Unique()
 				t.Int64Column("org_id").References("orgs", "id").OnDelete(mkit.SetNull)
-			}),
-			migratorFunc(func(t *mkit.TableBuilder) {
+			},
+			func(t *mkit.TableBuilder) {
 				t.TableName("orgs")
 				t.Int64Column("id").PrimaryKey()
-			}),
-			migratorFunc(func(t *mkit.TableBuilder) {
+			},
+			func(t *mkit.TableBuilder) {
 				t.TableName("profiles")
 				t.Int64Column("id").PrimaryKey()
 				t.UUIDColumn("user_ext_id").NotNull().References("users", "ext_id").OnDelete(mkit.Cascade)
-			}),
+			},
 		)
 
 		assertDiffRoundTrip(t, prev, next, nil)
 	})
 
 	t.Run("primary key swap and nullability flip", func(t *testing.T) {
-		prev := mustCollect(t, migratorFunc(func(t *mkit.TableBuilder) {
+		prev := mustCollect(t, func(t *mkit.TableBuilder) {
 			t.TableName("items")
 			t.Int64Column("id").PrimaryKey()
 			t.StringColumn("sku")
-		}))
-		next := mustCollect(t, migratorFunc(func(t *mkit.TableBuilder) {
+		})
+		next := mustCollect(t, func(t *mkit.TableBuilder) {
 			t.TableName("items")
-			t.Int64Column("id") // no longer PK, now nullable
+			t.Int64Column("id")
 			t.StringColumn("sku").PrimaryKey()
-		}))
+		})
 
 		assertDiffRoundTrip(t, prev, next, nil)
 	})
 
 	t.Run("retarget FK from dropped table to new table and reuse index name", func(t *testing.T) {
 		prev := mustCollect(t,
-			migratorFunc(func(t *mkit.TableBuilder) {
+			func(t *mkit.TableBuilder) {
 				t.TableName("old_owners")
 				t.Int64Column("id").PrimaryKey()
 				t.StringColumn("code")
 				t.Index("idx_shared", "code")
-			}),
-			migratorFunc(func(t *mkit.TableBuilder) {
+			},
+			func(t *mkit.TableBuilder) {
 				t.TableName("items")
 				t.Int64Column("id").PrimaryKey()
 				t.Int64Column("owner_id").References("old_owners", "id").ConstraintName("fk_item_owner")
-			}),
+			},
 		)
 		next := mustCollect(t,
-			migratorFunc(func(t *mkit.TableBuilder) {
+			func(t *mkit.TableBuilder) {
 				t.TableName("new_owners")
 				t.Int64Column("id").PrimaryKey()
 				t.StringColumn("code")
 				t.Index("idx_shared", "code")
-			}),
-			migratorFunc(func(t *mkit.TableBuilder) {
+			},
+			func(t *mkit.TableBuilder) {
 				t.TableName("items")
 				t.Int64Column("id").PrimaryKey()
 				t.Int64Column("owner_id").References("new_owners", "id").ConstraintName("fk_item_owner")
-			}),
+			},
 		)
 
 		assertDiffRoundTrip(t, prev, next, nil)
@@ -499,23 +499,23 @@ func TestDiff_ComplexOrderingEdgeCases(t *testing.T) {
 
 	t.Run("rename table while dropping FK to dropped parent table", func(t *testing.T) {
 		prev := mustCollect(t,
-			migratorFunc(func(t *mkit.TableBuilder) {
+			func(t *mkit.TableBuilder) {
 				t.TableName("users")
 				t.Int64Column("id").PrimaryKey()
-			}),
-			migratorFunc(func(t *mkit.TableBuilder) {
+			},
+			func(t *mkit.TableBuilder) {
 				t.TableName("jobs")
 				t.Int64Column("id").PrimaryKey()
 				t.Int64Column("user_id").References("users", "id")
 				t.StringColumn("title").NotNull()
-			}),
+			},
 		)
 		next := mustCollect(t,
-			migratorFunc(func(t *mkit.TableBuilder) {
+			func(t *mkit.TableBuilder) {
 				t.TableName("tasks")
 				t.Int64Column("id").PrimaryKey()
 				t.StringColumn("title").NotNull()
-			}),
+			},
 		)
 
 		resolver := &stubResolver{
@@ -525,7 +525,7 @@ func TestDiff_ComplexOrderingEdgeCases(t *testing.T) {
 	})
 
 	t.Run("alter all column attributes, uniques, checks, and indexes", func(t *testing.T) {
-		prev := mustCollect(t, migratorFunc(func(t *mkit.TableBuilder) {
+		prev := mustCollect(t, func(t *mkit.TableBuilder) {
 			t.TableName("products")
 			t.Int64Column("id").PrimaryKey()
 			t.StringColumn("code").MaxLen(16)
@@ -534,8 +534,8 @@ func TestDiff_ComplexOrderingEdgeCases(t *testing.T) {
 			t.Unique("uq_prod_code", "code")
 			t.Check("chk_price", "price >= 0")
 			t.Index("idx_prod_status", "status")
-		}))
-		next := mustCollect(t, migratorFunc(func(t *mkit.TableBuilder) {
+		})
+		next := mustCollect(t, func(t *mkit.TableBuilder) {
 			t.TableName("products")
 			t.Int64Column("id").PrimaryKey().AutoIncrement(false)
 			t.StringColumn("code").NotNull().Unique().MaxLen(64)
@@ -544,7 +544,7 @@ func TestDiff_ComplexOrderingEdgeCases(t *testing.T) {
 			t.Unique("uq_prod_code", "code", "status")
 			t.Check("chk_price", "price > 0")
 			t.UniqueIndex("idx_prod_status", "status", "code")
-		}))
+		})
 
 		cl := assertDiffRoundTrip(t, prev, next, nil)
 		// Verify we didn't drop/recreate the table.
@@ -566,44 +566,44 @@ func TestDiff_ComplexOrderingEdgeCases(t *testing.T) {
 func TestDiff_MultiStepReplayCycle(t *testing.T) {
 	// Simulate the real mkit lifecycle:
 	// Replay(past...) -> prev; Collect(models...) -> next; Diff -> clN; append clN!
-	v1 := mustCollect(t, migratorFunc(func(t *mkit.TableBuilder) {
+	v1 := mustCollect(t, func(t *mkit.TableBuilder) {
 		t.TableName("users")
 		t.Int64Column("id").PrimaryKey().AutoIncrement(false)
 		t.StringColumn("email").NotNull().Unique()
 		t.StringColumn("bio")
-	}))
+	})
 
 	v2 := mustCollect(t,
-		migratorFunc(func(t *mkit.TableBuilder) {
+		func(t *mkit.TableBuilder) {
 			t.TableName("users")
 			t.Int64Column("id").PrimaryKey().AutoIncrement(false)
 			t.StringColumn("email").NotNull().Unique().MaxLen(255)
 			t.StringColumn("about").NotNull().Default("''")
 			t.DateTimeColumn("created_at").NotNull().Default("now()")
-		}),
-		migratorFunc(func(t *mkit.TableBuilder) {
+		},
+		func(t *mkit.TableBuilder) {
 			t.TableName("posts")
 			t.Int64Column("id").PrimaryKey().AutoIncrement(false)
 			t.Int64Column("author_id").NotNull().Index().References("users", "id").OnDelete(mkit.Cascade)
 			t.StringColumn("title").NotNull()
-		}),
+		},
 	)
 
 	v3 := mustCollect(t,
-		migratorFunc(func(t *mkit.TableBuilder) {
+		func(t *mkit.TableBuilder) {
 			t.TableName("accounts")
 			t.Int64Column("id").PrimaryKey().AutoIncrement(false)
 			t.StringColumn("email").NotNull().Unique().MaxLen(255)
 			t.StringColumn("about").NotNull().Default("''")
 			t.DateTimeColumn("created_at").NotNull().Default("now()")
-		}),
-		migratorFunc(func(t *mkit.TableBuilder) {
+		},
+		func(t *mkit.TableBuilder) {
 			t.TableName("posts")
 			t.Int64Column("id").PrimaryKey().AutoIncrement(false)
 			t.Int64Column("author_id").NotNull().Index().References("accounts", "id").OnDelete(mkit.Cascade)
 			t.StringColumn("headline").NotNull()
 			t.EnumColumn("state", "draft", "published").NotNull().Default("'draft'")
-		}),
+		},
 	)
 
 	var history []*mkit.Changelog
@@ -686,25 +686,25 @@ func TestDiff_MultiStepReplayCycle(t *testing.T) {
 }
 
 func TestDiff_GeneratedColumnsAndAutoIncrementStrict(t *testing.T) {
-	v1, err := mkit.Collect(migratorFunc(func(t *mkit.TableBuilder) {
+	v1, err := mkit.Collect(func(t *mkit.TableBuilder) {
 		t.TableName("order_items")
 		t.Int64Column("id").PrimaryKey().AutoIncrement(false)
 		t.IntColumn("qty").NotNull()
 		t.DecimalColumn("price", 10, 2).NotNull()
 		t.DecimalColumn("total", 12, 2).GeneratedStored("price * qty").NotNull()
-	}))
+	})
 	if err != nil {
 		t.Fatalf("Collect v1: %v", err)
 	}
 
 	// Upgrading AutoIncrement(false) -> AutoIncrement(true) and updating generated expression produces OpAlterColumn.
-	v2, err := mkit.Collect(migratorFunc(func(t *mkit.TableBuilder) {
+	v2, err := mkit.Collect(func(t *mkit.TableBuilder) {
 		t.TableName("order_items")
 		t.Int64Column("id").PrimaryKey().AutoIncrement(true)
 		t.IntColumn("qty").NotNull()
 		t.DecimalColumn("price", 10, 2).NotNull()
 		t.DecimalColumn("total", 12, 2).GeneratedVirtual("price * qty * 1.1").NotNull()
-	}))
+	})
 	if err != nil {
 		t.Fatalf("Collect v2: %v", err)
 	}
@@ -749,7 +749,7 @@ func TestDiff_GeneratedColumnsAndAutoIncrementStrict(t *testing.T) {
 }
 
 func TestDiff_AdvancedIndexes(t *testing.T) {
-	v1, err := mkit.Collect(migratorFunc(func(t *mkit.TableBuilder) {
+	v1, err := mkit.Collect(func(t *mkit.TableBuilder) {
 		t.TableName("posts")
 		t.Int64Column("id").PrimaryKey()
 		t.Int64Column("user_id").NotNull()
@@ -762,13 +762,13 @@ func TestDiff_AdvancedIndexes(t *testing.T) {
 		t.Index("idx_posts_feed", "user_id", "created_at")
 		t.UniqueIndex("uidx_posts_slug", "slug")
 		t.Index("idx_posts_meta", "metadata").Method(mkit.IndexGIN)
-	}))
+	})
 	if err != nil {
 		t.Fatalf("Collect v1: %v", err)
 	}
 
 	// Fluent Col() and explicit IndexBTree are equivalent to default positional B-Tree.
-	v1Equiv, err := mkit.Collect(migratorFunc(func(t *mkit.TableBuilder) {
+	v1Equiv, err := mkit.Collect(func(t *mkit.TableBuilder) {
 		t.TableName("posts")
 		t.Int64Column("id").PrimaryKey()
 		t.Int64Column("user_id").NotNull()
@@ -781,7 +781,7 @@ func TestDiff_AdvancedIndexes(t *testing.T) {
 		t.Index("idx_posts_feed").Col("user_id").Col("created_at").Method(mkit.IndexBTree)
 		t.UniqueIndex("uidx_posts_slug").Col("slug")
 		t.Index("idx_posts_meta", "metadata").Method(mkit.IndexGIN)
-	}))
+	})
 	if err != nil {
 		t.Fatalf("Collect v1Equiv: %v", err)
 	}
@@ -790,7 +790,7 @@ func TestDiff_AdvancedIndexes(t *testing.T) {
 	}
 
 	// Evolve indexes: add DESC NULLS LAST + INCLUDE + WHERE, NULLS NOT DISTINCT + Expr, OpClass.
-	v2, err := mkit.Collect(migratorFunc(func(t *mkit.TableBuilder) {
+	v2, err := mkit.Collect(func(t *mkit.TableBuilder) {
 		t.TableName("posts")
 		t.Int64Column("id").PrimaryKey()
 		t.Int64Column("user_id").NotNull()
@@ -811,7 +811,7 @@ func TestDiff_AdvancedIndexes(t *testing.T) {
 		t.Index("idx_posts_meta", "metadata").
 			Method(mkit.IndexGIN).
 			OpClass("jsonb_path_ops")
-	}))
+	})
 	if err != nil {
 		t.Fatalf("Collect v2: %v", err)
 	}
@@ -840,7 +840,7 @@ func TestDiff_AdvancedIndexes(t *testing.T) {
 	}
 
 	// Renaming columns referenced in Keys and Include should NOT drop+recreate idx_posts_feed.
-	v3, err := mkit.Collect(migratorFunc(func(t *mkit.TableBuilder) {
+	v3, err := mkit.Collect(func(t *mkit.TableBuilder) {
 		t.TableName("posts")
 		t.Int64Column("id").PrimaryKey()
 		t.Int64Column("user_id").NotNull()
@@ -861,7 +861,7 @@ func TestDiff_AdvancedIndexes(t *testing.T) {
 		t.Index("idx_posts_meta", "metadata").
 			Method(mkit.IndexGIN).
 			OpClass("jsonb_path_ops")
-	}))
+	})
 	if err != nil {
 		t.Fatalf("Collect v3: %v", err)
 	}

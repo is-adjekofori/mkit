@@ -17,16 +17,16 @@ func TestRunner_CheckSync_AndRegisterModes(t *testing.T) {
 	prov := newMemProvider()
 	dir := t.TempDir()
 
-	userModel := migratorFunc(func(t *mkit.TableBuilder) {
+	userModel := func(t *mkit.TableBuilder) {
 		t.TableName("users")
 		t.Int64Column("id").PrimaryKey().AutoIncrement(false)
 		t.StringColumn("email").NotNull()
-	})
-	jobModel := migratorFunc(func(t *mkit.TableBuilder) {
+	}
+	jobModel := func(t *mkit.TableBuilder) {
 		t.TableName("jobs")
 		t.Int64Column("id").PrimaryKey().AutoIncrement(false)
 		t.Int64Column("user_id").NotNull().References("users", "id")
-	})
+	}
 
 	if _, err := mkit.Generate(dir, "init", []mkit.Migrator{userModel, jobModel}, nil, mkit.GenerateOptions{}); err != nil {
 		t.Fatalf("Generate: %v", err)
@@ -85,25 +85,25 @@ func TestRunner_CheckSync_CombinedPendingAndModelDrift(t *testing.T) {
 	prov := newMemProvider()
 	dir := t.TempDir()
 
-	v1 := migratorFunc(func(t *mkit.TableBuilder) {
+	v1 := func(t *mkit.TableBuilder) {
 		t.TableName("users")
 		t.Int64Column("id").PrimaryKey().AutoIncrement(false)
 		t.StringColumn("email").NotNull()
-	})
-	v2 := migratorFunc(func(t *mkit.TableBuilder) {
+	}
+	v2 := func(t *mkit.TableBuilder) {
 		t.TableName("users")
 		t.Int64Column("id").PrimaryKey().AutoIncrement(false)
 		t.StringColumn("email").NotNull()
 		t.StringColumn("bio")
-	})
+	}
 	// v3 adds phone in Go code WITHOUT generating a changelog!
-	v3Drifted := migratorFunc(func(t *mkit.TableBuilder) {
+	v3Drifted := func(t *mkit.TableBuilder) {
 		t.TableName("users")
 		t.Int64Column("id").PrimaryKey().AutoIncrement(false)
 		t.StringColumn("email").NotNull()
 		t.StringColumn("bio")
 		t.StringColumn("phone").MaxLen(32)
-	})
+	}
 
 	if _, err := mkit.Generate(dir, "init", []mkit.Migrator{v1}, nil, mkit.GenerateOptions{}); err != nil {
 		t.Fatalf("Generate v1: %v", err)
@@ -167,17 +167,17 @@ func TestRunner_CheckSync_ChecksumMissingAndOutOfOrder(t *testing.T) {
 	prov := newMemProvider()
 	dir := t.TempDir()
 
-	v1 := migratorFunc(func(t *mkit.TableBuilder) {
+	v1 := func(t *mkit.TableBuilder) {
 		t.TableName("users")
 		t.Int64Column("id").PrimaryKey().AutoIncrement(false)
 		t.StringColumn("email").NotNull().MaxLen(255)
-	})
-	v2 := migratorFunc(func(t *mkit.TableBuilder) {
+	}
+	v2 := func(t *mkit.TableBuilder) {
 		t.TableName("users")
 		t.Int64Column("id").PrimaryKey().AutoIncrement(false)
 		t.StringColumn("email").NotNull().MaxLen(255)
 		t.StringColumn("bio")
-	})
+	}
 
 	cf1, err := mkit.Generate(dir, "init", []mkit.Migrator{v1}, nil, mkit.GenerateOptions{})
 	if err != nil {

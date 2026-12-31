@@ -62,9 +62,7 @@ func TestDialectRegistrationAndDSNInference(t *testing.T) {
 	}
 }
 
-type allTypesUser struct{}
-
-func (allTypesUser) Migrate(t *mkit.TableBuilder) {
+func migrateAllTypesUser(t *mkit.TableBuilder) {
 	t.TableName("users")
 	t.Int64Column("id").PrimaryKey().AutoIncrement(false)
 	t.StringColumn("email").NotNull().Unique().MaxLen(255)
@@ -88,9 +86,7 @@ func (allTypesUser) Migrate(t *mkit.TableBuilder) {
 	t.UniqueIndex("uidx_users_lower_email").Expr(`lower("email")`).Desc()
 }
 
-type allTypesOrder struct{}
-
-func (allTypesOrder) Migrate(t *mkit.TableBuilder) {
+func migrateAllTypesOrder(t *mkit.TableBuilder) {
 	t.TableName("orders")
 	t.Int64Column("tenant_id").NotNull()
 	t.Int64Column("seq").NotNull()
@@ -100,7 +96,7 @@ func (allTypesOrder) Migrate(t *mkit.TableBuilder) {
 }
 
 func TestRenderCreateTableAllTypesAndLiveExecution(t *testing.T) {
-	schema, err := mkit.Collect(allTypesUser{}, allTypesOrder{})
+	schema, err := mkit.Collect(migrateAllTypesUser, migrateAllTypesOrder)
 	if err != nil {
 		t.Fatalf("Collect: %v", err)
 	}

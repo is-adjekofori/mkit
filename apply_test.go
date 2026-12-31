@@ -10,8 +10,8 @@ import (
 )
 
 func TestApply_DoesNotMutateBase(t *testing.T) {
-	base := mustCollect(t, sampleUser{})
-	snapshot := mustCollect(t, sampleUser{})
+	base := mustCollect(t, sampleUser)
+	snapshot := mustCollect(t, sampleUser)
 
 	cl := &mkit.Changelog{
 		Version: mkit.ChangelogVersion,
@@ -45,7 +45,7 @@ func TestApply_DoesNotMutateBase(t *testing.T) {
 }
 
 func TestApply_HandEditedValidationErrors(t *testing.T) {
-	base := mustCollect(t, sampleUser{}, &sampleJob{})
+	base := mustCollect(t, sampleUser, sampleJob)
 
 	tests := []struct {
 		name    string
@@ -182,16 +182,16 @@ func TestApply_HandEditedValidationErrors(t *testing.T) {
 		{
 			name: "drop column still referenced by incoming FK",
 			base: mustCollect(t,
-				migratorFunc(func(t *mkit.TableBuilder) {
+				func(t *mkit.TableBuilder) {
 					t.TableName("parents")
 					t.Int64Column("id").PrimaryKey()
 					t.StringColumn("code").Unique()
-				}),
-				migratorFunc(func(t *mkit.TableBuilder) {
+				},
+				func(t *mkit.TableBuilder) {
 					t.TableName("children")
 					t.Int64Column("id").PrimaryKey()
 					t.StringColumn("parent_code").References("parents", "code")
-				}),
+				},
 			),
 			cl: &mkit.Changelog{
 				Version:    1,
@@ -223,10 +223,10 @@ func TestApply_HandEditedValidationErrors(t *testing.T) {
 		},
 		{
 			name: "drop primary key when none exists",
-			base: mustCollect(t, migratorFunc(func(t *mkit.TableBuilder) {
+			base: mustCollect(t, func(t *mkit.TableBuilder) {
 				t.TableName("logs")
 				t.StringColumn("msg")
-			})),
+			}),
 			cl: &mkit.Changelog{
 				Version:    1,
 				Operations: []mkit.Operation{{Type: mkit.OpDropPrimaryKey, Table: "logs"}},
@@ -368,7 +368,7 @@ func TestApply_HandEditedValidationErrors(t *testing.T) {
 }
 
 func TestApply_AdvancedIndexes(t *testing.T) {
-	base := mustCollect(t, migratorFunc(func(t *mkit.TableBuilder) {
+	base := mustCollect(t, func(t *mkit.TableBuilder) {
 		t.TableName("posts")
 		t.Int64Column("id").PrimaryKey()
 		t.Int64Column("user_id").NotNull()
@@ -376,7 +376,7 @@ func TestApply_AdvancedIndexes(t *testing.T) {
 		t.StringColumn("slug").NotNull()
 		t.DateTimeColumn("created_at").NotNull()
 		t.DateTimeColumn("deleted_at")
-	}))
+	})
 
 	cl := &mkit.Changelog{
 		Version: mkit.ChangelogVersion,
@@ -571,12 +571,12 @@ func TestApply_AdvancedIndexes(t *testing.T) {
 }
 
 func TestApply_RawSQLAndTransactional(t *testing.T) {
-	base := mustCollect(t, migratorFunc(func(t *mkit.TableBuilder) {
+	base := mustCollect(t, func(t *mkit.TableBuilder) {
 		t.TableName("users")
 		t.Int64Column("id").PrimaryKey()
 		t.StringColumn("first_name").NotNull()
 		t.StringColumn("last_name").NotNull()
-	}))
+	})
 
 	nonTx := false
 	cl := &mkit.Changelog{

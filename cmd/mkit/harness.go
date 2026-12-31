@@ -44,14 +44,14 @@ type harnessImport struct {
 	Path  string
 }
 
-type harnessModel struct {
+type harnessMigrator struct {
 	PkgAlias string
-	TypeName string
+	FuncName string
 }
 
 type harnessTemplateData struct {
 	Imports       []harnessImport
-	Models        []harnessModel
+	Migrators     []harnessMigrator
 	Action        string
 	MigrationsDir string
 	Name          string
@@ -63,7 +63,7 @@ type harnessTemplateData struct {
 
 type checkDBHarnessTemplateData struct {
 	Imports        []harnessImport
-	Models         []harnessModel
+	Migrators      []harnessMigrator
 	MigrationsDir  string
 	DialectName    string
 	ProviderImport string
@@ -85,15 +85,15 @@ import (
 )
 
 func main() {
-	models := []mkit.Migrator{
-{{- range .Models }}
-		new({{ .PkgAlias }}.{{ .TypeName }}),
+	migrators := []mkit.Migrator{
+{{- range .Migrators }}
+		{{ .PkgAlias }}.{{ .FuncName }},
 {{- end }}
 	}
 
 	switch {{ printf "%q" .Action }} {
 	case "inspect":
-		schema, err := mkit.Collect(models...)
+		schema, err := mkit.Collect(migrators...)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "mkit inspect: %v\n", err)
 			os.Exit(1)
@@ -115,7 +115,7 @@ func main() {
 		cf, err := mkit.Generate(
 			{{ printf "%q" .MigrationsDir }},
 			{{ printf "%q" .Name }},
-			models,
+			migrators,
 			resolver,
 			mkit.GenerateOptions{
 				Numbering: mkit.NumberingStyle({{ printf "%q" .Numbering }}),
@@ -143,13 +143,13 @@ func main() {
 		fmt.Printf("Created changelog: %s (%d operations)\n", cf.Filename, len(cf.Changelog.Operations))
 
 	case "check":
-		report, err := mkit.CheckDriftDir({{ printf "%q" .MigrationsDir }}, models...)
+		report, err := mkit.CheckDriftDir({{ printf "%q" .MigrationsDir }}, migrators...)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "mkit check: %v\n", err)
 			os.Exit(1)
 		}
 		if !report.HasDrift() {
-			fmt.Printf("OK: models match %d changelog(s) — no schema drift detected.\n", report.ChangelogCount)
+			fmt.Printf("OK: migrators match %d changelog(s) — no schema drift detected.\n", report.ChangelogCount)
 			return
 		}
 		fmt.Fprintln(os.Stderr, report.String())
@@ -159,7 +159,7 @@ func main() {
 				_, _ = os.Stderr.Write(raw)
 			}
 		}
-		fmt.Fprintln(os.Stderr, "\nRun \"mkit generate <name>\" to create a changelog or reconcile your models/changelogs.")
+		fmt.Fprintln(os.Stderr, "\nRun \"mkit generate <name>\" to create a changelog or reconcile your migrators/changelogs.")
 		os.Exit(1)
 	}
 }
@@ -319,13 +319,13 @@ func main() {
 		migFS = os.DirFS(migDir)
 	}
 
-	models := []mkit.Migrator{
-{{- range .Models }}
-		new({{ .PkgAlias }}.{{ .TypeName }}),
+	migrators := []mkit.Migrator{
+{{- range .Migrators }}
+		{{ .PkgAlias }}.{{ .FuncName }},
 {{- end }}
 	}
 
-	runner, err := mkit.NewRunnerFS(provider, migFS, models...)
+	runner, err := mkit.NewRunnerFS(provider, migFS, migrators...)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "mkit check: %v\n", err)
 		os.Exit(1)
@@ -345,7 +345,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	fmt.Printf("OK: database, changelogs, and %d model(s) are in sync.\n", len(models))
+	fmt.Printf("OK: database, changelogs, and %d migrator(s) are in sync.\n", len(migrators))
 }
 `
 
@@ -356,7 +356,7 @@ var (
 )
 
 func runHarness(workDir string, disc *DiscoverResult, opts harnessOptions, stdin io.Reader, stdout, stderr io.Writer) error {
-	src, err := renderHarnessSource(disc.Models, opts)
+	src, err := renderHarnessSource(disc.Migrators, opts)
 	if err != nil {
 		return err
 	}
@@ -380,7 +380,7 @@ func runHarness(workDir string, disc *DiscoverResult, opts harnessOptions, stdin
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
 	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("run discovered models: %w", err)
+		return fmt.Errorf("run discovered migrators: %w", err)
 	}
 	return nil
 }
@@ -414,10 +414,10 @@ func runDBHarness(workDir, moduleDir string, opts dbHarnessOptions, stdout, stde
 }
 
 func runCheckDBHarness(workDir string, disc *DiscoverResult, opts checkDBHarnessOptions, stdout, stderr io.Writer) error {
-	imports, hModels := buildHarnessModels(disc.Models)
+	imports, hMigrators := buildHarnessMigrators(disc.Migrators)
 	data := checkDBHarnessTemplateData{
 		Imports:        imports,
-		Models:         hModels,
+		Migrators:      hMigrators,
 		MigrationsDir:  opts.MigrationsDir,
 		DialectName:    opts.DialectName,
 		ProviderImport: opts.ProviderImport,
@@ -451,9 +451,9 @@ func runCheckDBHarness(workDir string, disc *DiscoverResult, opts checkDBHarness
 	return nil
 }
 
-func buildHarnessModels(models []DiscoveredModel) ([]harnessImport, []harnessModel) {
+func buildHarnessMigrators(migrators []DiscoveredMigrator) ([]harnessImport, []harnessMigrator) {
 	importSet := make(map[string]struct{})
-	for _, m := range models {
+	for _, m := range migrators {
 		importSet[m.ImportPath] = struct{}{}
 	}
 	paths := make([]string, 0, len(importSet))
@@ -470,22 +470,22 @@ func buildHarnessModels(models []DiscoveredModel) ([]harnessImport, []harnessMod
 		imports[i] = harnessImport{Alias: alias, Path: p}
 	}
 
-	hModels := make([]harnessModel, len(models))
-	for i, m := range models {
-		hModels[i] = harnessModel{
+	hMigrators := make([]harnessMigrator, len(migrators))
+	for i, m := range migrators {
+		hMigrators[i] = harnessMigrator{
 			PkgAlias: aliasByPath[m.ImportPath],
-			TypeName: m.TypeName,
+			FuncName: m.FuncName,
 		}
 	}
-	return imports, hModels
+	return imports, hMigrators
 }
 
-func renderHarnessSource(models []DiscoveredModel, opts harnessOptions) ([]byte, error) {
-	imports, hModels := buildHarnessModels(models)
+func renderHarnessSource(migrators []DiscoveredMigrator, opts harnessOptions) ([]byte, error) {
+	imports, hMigrators := buildHarnessMigrators(migrators)
 
 	data := harnessTemplateData{
 		Imports:       imports,
-		Models:        hModels,
+		Migrators:     hMigrators,
 		Action:        opts.Action,
 		MigrationsDir: opts.MigrationsDir,
 		Name:          opts.Name,

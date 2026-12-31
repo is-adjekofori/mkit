@@ -9,7 +9,7 @@ import (
 )
 
 // DriftItem describes a single difference between the schema reconstructed from
-// stored YAML changelogs and the schema declared by Go [Migrator] models.
+// stored YAML changelogs and the schema declared by Go [Migrator] functions.
 type DriftItem struct {
 	Kind    OperationType
 	Table   string
@@ -23,16 +23,16 @@ type DriftReport struct {
 	Changelogs     []*ChangelogFile
 	Items          []DriftItem
 	Hints          []string   // actionable hints such as possible renames
-	Pending        *Changelog // non-interactive Diff(replayed, models, nil); nil when in sync
+	Pending        *Changelog // non-interactive Diff(replayed, declared, nil); nil when in sync
 }
 
 // HasDrift reports whether any schema differences were detected between the
-// replayed YAML changelogs and the declared Go models.
+// replayed YAML changelogs and the declared Go migrators.
 func (r *DriftReport) HasDrift() bool {
 	return r != nil && len(r.Items) > 0
 }
 
-// Err returns nil if the models match the changelogs, or a formatted error
+// Err returns nil if the migrators match the changelogs, or a formatted error
 // wrapping [ErrSchemaDrift] describing every detected drift item.
 func (r *DriftReport) Err() error {
 	if !r.HasDrift() {
@@ -48,7 +48,7 @@ func (r *DriftReport) String() string {
 		if r != nil {
 			count = r.ChangelogCount
 		}
-		return fmt.Sprintf("no schema drift detected (models match %d changelog(s))", count)
+		return fmt.Sprintf("no schema drift detected (migrators match %d changelog(s))", count)
 	}
 
 	var b strings.Builder
@@ -63,26 +63,26 @@ func (r *DriftReport) String() string {
 }
 
 // CheckDrift compares the schema replayed from all numbered YAML changelogs in
-// fsys against the schema collected from models. It requires no database
+// fsys against the schema collected from migrators. It requires no database
 // connection or SQL dialect and works with both [os.DirFS] and //go:embed.
 //
 // Execution and validity errors (unreadable or invalid YAML, broken hand-edited
 // changelog operations during [Replay], or invalid [Migrator] declarations) are
-// returned as non-nil errors. When both changelogs and models are valid, CheckDrift
-// returns a non-nil [*DriftReport] with err == nil; check [DriftReport.HasDrift]
-// or [DriftReport.Err].
-func CheckDrift(fsys fs.FS, models ...Migrator) (*DriftReport, error) {
+// returned as non-nil errors. When both changelogs and migrators are valid,
+// CheckDrift returns a non-nil [*DriftReport] with err == nil; check
+// [DriftReport.HasDrift] or [DriftReport.Err].
+func CheckDrift(fsys fs.FS, migrators ...Migrator) (*DriftReport, error) {
 	files, err := LoadChangelogs(fsys)
 	if err != nil {
 		return nil, err
 	}
-	return checkDriftFiles(files, models...)
+	return checkDriftFiles(files, migrators...)
 }
 
 // CheckDriftDir is a convenience wrapper around [CheckDrift] for a directory
 // path on disk (defaulting to [DefaultMigrationsDir] when dir is empty). A
 // non-existent directory is treated as zero changelogs.
-func CheckDriftDir(dir string, models ...Migrator) (*DriftReport, error) {
+func CheckDriftDir(dir string, migrators ...Migrator) (*DriftReport, error) {
 	if strings.TrimSpace(dir) == "" {
 		dir = DefaultMigrationsDir
 	}
@@ -90,7 +90,7 @@ func CheckDriftDir(dir string, models ...Migrator) (*DriftReport, error) {
 	if err != nil {
 		return nil, err
 	}
-	return checkDriftFiles(files, models...)
+	return checkDriftFiles(files, migrators...)
 }
 
 // CheckDriftSchema compares the schema replayed from all numbered YAML
@@ -104,8 +104,8 @@ func CheckDriftSchema(fsys fs.FS, declared *Schema) (*DriftReport, error) {
 	return checkDriftFilesAgainstSchema(files, declared)
 }
 
-func checkDriftFiles(files []*ChangelogFile, models ...Migrator) (*DriftReport, error) {
-	declared, err := Collect(models...)
+func checkDriftFiles(files []*ChangelogFile, migrators ...Migrator) (*DriftReport, error) {
+	declared, err := Collect(migrators...)
 	if err != nil {
 		return nil, err
 	}
@@ -222,14 +222,14 @@ func buildDriftDetails(replayed, declared *Schema, cl *Changelog) (items []Drift
 			items = append(items, DriftItem{
 				Kind:    OpCreateTable,
 				Table:   op.Table,
-				Summary: fmt.Sprintf("table %q exists in models (%d column(s)) but is missing from changelogs", op.Table, len(op.TableDef.Columns)),
+				Summary: fmt.Sprintf("table %q exists in migrators (%d column(s)) but is missing from changelogs", op.Table, len(op.TableDef.Columns)),
 			})
 
 		case OpDropTable:
 			items = append(items, DriftItem{
 				Kind:    OpDropTable,
 				Table:   op.Table,
-				Summary: fmt.Sprintf("table %q exists in changelogs but is missing from models", op.Table),
+				Summary: fmt.Sprintf("table %q exists in changelogs but is missing from migrators", op.Table),
 			})
 
 		case OpAddColumn:
@@ -237,7 +237,7 @@ func buildDriftDetails(replayed, declared *Schema, cl *Changelog) (items []Drift
 				Kind:    OpAddColumn,
 				Table:   op.Table,
 				Target:  op.Column.Name,
-				Summary: fmt.Sprintf("table %q: column %q (%s) exists in models but is missing from changelogs", op.Table, op.Column.Name, formatColumnType(op.Column)),
+				Summary: fmt.Sprintf("table %q: column %q (%s) exists in migrators but is missing from changelogs", op.Table, op.Column.Name, formatColumnType(op.Column)),
 			})
 
 		case OpDropColumn:
@@ -245,7 +245,7 @@ func buildDriftDetails(replayed, declared *Schema, cl *Changelog) (items []Drift
 				Kind:    OpDropColumn,
 				Table:   op.Table,
 				Target:  op.ColumnName,
-				Summary: fmt.Sprintf("table %q: column %q exists in changelogs but is missing from models", op.Table, op.ColumnName),
+				Summary: fmt.Sprintf("table %q: column %q exists in changelogs but is missing from migrators", op.Table, op.ColumnName),
 			})
 
 		case OpAlterColumn:
@@ -278,14 +278,14 @@ func buildDriftDetails(replayed, declared *Schema, cl *Changelog) (items []Drift
 				items = append(items, DriftItem{
 					Kind:    OpSetPrimaryKey,
 					Table:   op.Table,
-					Summary: fmt.Sprintf("table %q: primary key differs (%s in changelogs -> %s in models)", op.Table, formatColList(prevCols), formatColList(nextCols)),
+					Summary: fmt.Sprintf("table %q: primary key differs (%s in changelogs -> %s in migrators)", op.Table, formatColList(prevCols), formatColList(nextCols)),
 				})
 				continue
 			}
 			items = append(items, DriftItem{
 				Kind:    OpDropPrimaryKey,
 				Table:   op.Table,
-				Summary: fmt.Sprintf("table %q: primary key exists in changelogs but is missing from models", op.Table),
+				Summary: fmt.Sprintf("table %q: primary key exists in changelogs but is missing from migrators", op.Table),
 			})
 
 		case OpSetPrimaryKey:
@@ -295,7 +295,7 @@ func buildDriftDetails(replayed, declared *Schema, cl *Changelog) (items []Drift
 			items = append(items, DriftItem{
 				Kind:    OpSetPrimaryKey,
 				Table:   op.Table,
-				Summary: fmt.Sprintf("table %q: primary key %s exists in models but is missing from changelogs", op.Table, formatColList(op.Columns)),
+				Summary: fmt.Sprintf("table %q: primary key %s exists in migrators but is missing from changelogs", op.Table, formatColList(op.Columns)),
 			})
 
 		case OpDropUnique:
@@ -314,7 +314,7 @@ func buildDriftDetails(replayed, declared *Schema, cl *Changelog) (items []Drift
 					Kind:    OpAddUnique,
 					Table:   op.Table,
 					Target:  op.Name,
-					Summary: fmt.Sprintf("table %q: unique constraint %q differs (%s in changelogs -> %s in models)", op.Table, op.Name, prevDesc, formatColList(nextU.Columns)),
+					Summary: fmt.Sprintf("table %q: unique constraint %q differs (%s in changelogs -> %s in migrators)", op.Table, op.Name, prevDesc, formatColList(nextU.Columns)),
 				})
 				continue
 			}
@@ -322,7 +322,7 @@ func buildDriftDetails(replayed, declared *Schema, cl *Changelog) (items []Drift
 				Kind:    OpDropUnique,
 				Table:   op.Table,
 				Target:  op.Name,
-				Summary: fmt.Sprintf("table %q: unique constraint %q exists in changelogs but is missing from models", op.Table, op.Name),
+				Summary: fmt.Sprintf("table %q: unique constraint %q exists in changelogs but is missing from migrators", op.Table, op.Name),
 			})
 
 		case OpAddUnique:
@@ -334,7 +334,7 @@ func buildDriftDetails(replayed, declared *Schema, cl *Changelog) (items []Drift
 				Kind:    OpAddUnique,
 				Table:   op.Table,
 				Target:  op.Unique.Name,
-				Summary: fmt.Sprintf("table %q: unique constraint %q %s exists in models but is missing from changelogs", op.Table, op.Unique.Name, formatColList(op.Unique.Columns)),
+				Summary: fmt.Sprintf("table %q: unique constraint %q %s exists in migrators but is missing from changelogs", op.Table, op.Unique.Name, formatColList(op.Unique.Columns)),
 			})
 
 		case OpDropCheck:
@@ -353,7 +353,7 @@ func buildDriftDetails(replayed, declared *Schema, cl *Changelog) (items []Drift
 					Kind:    OpAddCheck,
 					Table:   op.Table,
 					Target:  op.Name,
-					Summary: fmt.Sprintf("table %q: check constraint %q differs (%q in changelogs -> %q in models)", op.Table, op.Name, prevExpr, nextC.Expr),
+					Summary: fmt.Sprintf("table %q: check constraint %q differs (%q in changelogs -> %q in migrators)", op.Table, op.Name, prevExpr, nextC.Expr),
 				})
 				continue
 			}
@@ -361,7 +361,7 @@ func buildDriftDetails(replayed, declared *Schema, cl *Changelog) (items []Drift
 				Kind:    OpDropCheck,
 				Table:   op.Table,
 				Target:  op.Name,
-				Summary: fmt.Sprintf("table %q: check constraint %q exists in changelogs but is missing from models", op.Table, op.Name),
+				Summary: fmt.Sprintf("table %q: check constraint %q exists in changelogs but is missing from migrators", op.Table, op.Name),
 			})
 
 		case OpAddCheck:
@@ -373,7 +373,7 @@ func buildDriftDetails(replayed, declared *Schema, cl *Changelog) (items []Drift
 				Kind:    OpAddCheck,
 				Table:   op.Table,
 				Target:  op.Check.Name,
-				Summary: fmt.Sprintf("table %q: check constraint %q (%s) exists in models but is missing from changelogs", op.Table, op.Check.Name, op.Check.Expr),
+				Summary: fmt.Sprintf("table %q: check constraint %q (%s) exists in migrators but is missing from changelogs", op.Table, op.Check.Name, op.Check.Expr),
 			})
 
 		case OpDropForeignKey:
@@ -388,7 +388,7 @@ func buildDriftDetails(replayed, declared *Schema, cl *Changelog) (items []Drift
 					Kind:    OpAddForeignKey,
 					Table:   op.Table,
 					Target:  op.Name,
-					Summary: fmt.Sprintf("table %q: foreign key %q differs (%s in changelogs -> %s in models)", op.Table, op.Name, formatFK(prevFK), formatFK(nextFK)),
+					Summary: fmt.Sprintf("table %q: foreign key %q differs (%s in changelogs -> %s in migrators)", op.Table, op.Name, formatFK(prevFK), formatFK(nextFK)),
 				})
 				continue
 			}
@@ -396,7 +396,7 @@ func buildDriftDetails(replayed, declared *Schema, cl *Changelog) (items []Drift
 				Kind:    OpDropForeignKey,
 				Table:   op.Table,
 				Target:  op.Name,
-				Summary: fmt.Sprintf("table %q: foreign key %q exists in changelogs but is missing from models", op.Table, op.Name),
+				Summary: fmt.Sprintf("table %q: foreign key %q exists in changelogs but is missing from migrators", op.Table, op.Name),
 			})
 
 		case OpAddForeignKey:
@@ -408,7 +408,7 @@ func buildDriftDetails(replayed, declared *Schema, cl *Changelog) (items []Drift
 				Kind:    OpAddForeignKey,
 				Table:   op.Table,
 				Target:  op.ForeignKey.Name,
-				Summary: fmt.Sprintf("table %q: foreign key %q (%s) exists in models but is missing from changelogs", op.Table, op.ForeignKey.Name, formatFK(op.ForeignKey)),
+				Summary: fmt.Sprintf("table %q: foreign key %q (%s) exists in migrators but is missing from changelogs", op.Table, op.ForeignKey.Name, formatFK(op.ForeignKey)),
 			})
 
 		case OpDropIndex:
@@ -423,7 +423,7 @@ func buildDriftDetails(replayed, declared *Schema, cl *Changelog) (items []Drift
 					Kind:    OpCreateIndex,
 					Table:   op.Table,
 					Target:  op.Name,
-					Summary: fmt.Sprintf("table %q: index %q differs (%s in changelogs -> %s in models)", op.Table, op.Name, formatIndex(prevIdx), formatIndex(nextIdx)),
+					Summary: fmt.Sprintf("table %q: index %q differs (%s in changelogs -> %s in migrators)", op.Table, op.Name, formatIndex(prevIdx), formatIndex(nextIdx)),
 				})
 				continue
 			}
@@ -431,7 +431,7 @@ func buildDriftDetails(replayed, declared *Schema, cl *Changelog) (items []Drift
 				Kind:    OpDropIndex,
 				Table:   op.Table,
 				Target:  op.Name,
-				Summary: fmt.Sprintf("table %q: index %q exists in changelogs but is missing from models", op.Table, op.Name),
+				Summary: fmt.Sprintf("table %q: index %q exists in changelogs but is missing from migrators", op.Table, op.Name),
 			})
 
 		case OpCreateIndex:
@@ -446,7 +446,7 @@ func buildDriftDetails(replayed, declared *Schema, cl *Changelog) (items []Drift
 				Kind:    OpCreateIndex,
 				Table:   op.Table,
 				Target:  op.Index.Name,
-				Summary: fmt.Sprintf("table %q: index %q (%s) exists in models but is missing from changelogs", op.Table, op.Index.Name, formatIndex(op.Index)),
+				Summary: fmt.Sprintf("table %q: index %q (%s) exists in migrators but is missing from changelogs", op.Table, op.Index.Name, formatIndex(op.Index)),
 			})
 		}
 	}
@@ -456,7 +456,7 @@ func buildDriftDetails(replayed, declared *Schema, cl *Changelog) (items []Drift
 		slices.Sort(droppedTableList)
 		slices.Sort(createdTableList)
 		hints = append(hints, fmt.Sprintf(
-			"possible table rename between changelog table(s) %s and model table(s) %s; run \"mkit generate <name>\" to resolve interactively",
+			"possible table rename between changelog table(s) %s and migrator table(s) %s; run \"mkit generate <name>\" to resolve interactively",
 			formatQuotedList(droppedTableList), formatQuotedList(createdTableList),
 		))
 	}
@@ -474,7 +474,7 @@ func buildDriftDetails(replayed, declared *Schema, cl *Changelog) (items []Drift
 		slices.Sort(dropped)
 		slices.Sort(added)
 		hints = append(hints, fmt.Sprintf(
-			"table %q: possible column rename between changelog column(s) %s and model column(s) %s; run \"mkit generate <name>\" to resolve interactively",
+			"table %q: possible column rename between changelog column(s) %s and migrator column(s) %s; run \"mkit generate <name>\" to resolve interactively",
 			tbl, formatQuotedList(dropped), formatQuotedList(added),
 		))
 	}
