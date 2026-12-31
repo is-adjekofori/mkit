@@ -1,5 +1,3 @@
-# mkit (Migration Kit)
-
 [![Go Reference](https://pkg.go.dev/badge/github.com/is-adjekofori/mkit.svg)](https://pkg.go.dev/github.com/is-adjekofori/mkit)
 [![CI](https://github.com/is-adjekofori/mkit/actions/workflows/ci.yml/badge.svg)](https://github.com/is-adjekofori/mkit/actions/workflows/ci.yml)
 [![Go Version](https://img.shields.io/github/go-mod/go-version/is-adjekofori/mkit)](go.mod)
@@ -7,24 +5,38 @@
 
 `mkit` is a declarative, vendor-agnostic SQL schema and migration toolkit for Go.
 
-Instead of hand-writing imperative migration scripts or maintaining a full ORM, each table's **current** schema is declared as a plain Go `Migrate*` function inside a `*_migrate.go` file (mirroring Go's `*_test.go` convention). `mkit` diffs your migrators against versioned, human-editable YAML changelogs, prompts interactively to disambiguate renames from drops, and renders/applies vendor SQL on the fly.
+Instead of hand-writing imperative migration scripts or maintaining a full ORM, each table's **current** schema is declared as a plain Go `MigrateXxx` function inside a `*_migrate.go` file (mirroring Go's `*_test.go` convention). `mkit` diffs your migrators against versioned YAML changelogs, prompts interactively to disambiguate renames from drops, and renders/applies vendor SQL on the fly.
+
+## Table of Contents
+
+- [How It Works](#how-it-works)
+- [Installation](#installation)
+- [Quick Start](#quick-start)
+- [Declaring Schemas (`TableBuilder` API)](#declaring-schemas-tablebuilder-api)
+- [Evolving Schemas, Renames, and Editing YAML](#evolving-schemas-renames-and-editing-yaml)
+- [Configuration (`mkit.config.yml`)](#configuration-mkitconfigyml)
+- [CLI Reference (`cmd/mkit`)](#cli-reference-cmdmkit)
+- [Programmatic Go API](#programmatic-go-api)
+- [Extending `mkit`: Custom Dialects & Providers](#extending-mkit-custom-dialects--providers)
+- [Error Reference](#error-reference)
+- [AI Agent Skill](#ai-agent-skill)
 
 ## How It Works
 
-1. **Declare current state in `*_migrate.go` files** — Write exported `Migrate*` functions matching `mkit.Migrator` (`func(t *mkit.TableBuilder)`). Domain structs stay pure Go with zero `mkit` coupling, and you never write `Drop` or `Rename` steps in Go code.
-2. **Generate upward YAML changelogs** — `mkit generate <name>` replays existing YAML changelogs to reconstruct the previous schema, diffs it against your migrators, asks interactively about potential table/column renames, and writes the next numbered `.yml` changelog.
-3. **Review, edit, and preview offline** — Changelogs are readable, editable YAML files containing upward operations only. Use `mkit preview <version> [--down]` to inspect the rendered upward SQL and inferred rollback SQL without connecting to a database.
+1. **Declare current state in `*_migrate.go` files** — Write exported `MigrateXxx` functions matching `mkit.Migrator` (`func(t *mkit.TableBuilder)`).
+2. **Generate upward YAML changelogs** — `mkit generate <name>` replays existing YAML changelogs to reconstruct the previous schema, diffs it against your migrators, asks interactively about potential table/column renames, and writes the next versioned `.yml` changelog.
+3. **Review, edit, and preview** — Changelogs are YAML files containing upward operations only. Use `mkit preview <version> [--down]` to inspect the rendered upward and rollback SQL before applying.
 4. **Apply and verify on the fly** — Apply pending migrations or check for drift using the `mkit` CLI or by embedding `mkit.Runner` in your application. All SQL rendering, transactions, and migration-history tracking are completely isolated behind vendor `mkit.Provider` implementations.
 
 ### Package Layout
 
-| Package                                                                  | Responsibility                                                                                                                                                             |
-| ------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `github.com/is-adjekofori/mkit`                                          | Core schema builder, diff/replay engine, YAML store, drift detection, `Runner`, `Dialect`, and `Provider` contracts. Contains **zero** SQL or `database/sql` dependencies. |
-| [`github.com/is-adjekofori/mkit/dialect/postgres`](./dialect/postgres)   | PostgreSQL `Dialect` (offline SQL renderer) and SQL-driver-free `Provider` over standard `*sql.DB`.                                                                        |
-| [`github.com/is-adjekofori/mkit/dialect/mysql`](./dialect/mysql)         | MySQL 8.0+ `Dialect` (offline SQL renderer) and SQL-driver-free `Provider` over standard `*sql.DB`.                                                                        |
-| [`github.com/is-adjekofori/mkit/dialect/sqlite`](./dialect/sqlite)       | SQLite 3.35+ `Dialect` (offline SQL renderer with automatic table rebuilds) and SQL-driver-free `Provider` over standard `*sql.DB`.                                        |
-| `github.com/is-adjekofori/mkit/cmd/mkit`                                 | Developer CLI with built-in pure-Go PostgreSQL (`pgx/v5/stdlib`), MySQL (`go-sql-driver/mysql`), and SQLite (`modernc.org/sqlite`) execution, plus optional `--provider-import`. |
+| Package                                                                | Responsibility                                                                                                                                                                   |
+| ---------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `github.com/is-adjekofori/mkit`                                        | Core schema builder, diff/replay engine, YAML store, drift detection, `Runner`, `Dialect`, and `Provider` contracts. Contains **zero** SQL or `database/sql` dependencies.       |
+| [`github.com/is-adjekofori/mkit/dialect/postgres`](./dialect/postgres) | PostgreSQL `Dialect` (offline SQL renderer) and SQL-driver-free `Provider` over standard `*sql.DB`.                                                                              |
+| [`github.com/is-adjekofori/mkit/dialect/mysql`](./dialect/mysql)       | MySQL 8.0+ `Dialect` (offline SQL renderer) and SQL-driver-free `Provider` over standard `*sql.DB`.                                                                              |
+| [`github.com/is-adjekofori/mkit/dialect/sqlite`](./dialect/sqlite)     | SQLite 3.35+ `Dialect` (offline SQL renderer with automatic table rebuilds) and SQL-driver-free `Provider` over standard `*sql.DB`.                                              |
+| `github.com/is-adjekofori/mkit/cmd/mkit`                               | Developer CLI with built-in pure-Go PostgreSQL (`pgx/v5/stdlib`), MySQL (`go-sql-driver/mysql`), and SQLite (`modernc.org/sqlite`) execution, plus optional `--provider-import`. |
 
 ---
 
@@ -65,9 +77,9 @@ packages:
 dsn_env: DATABASE_URL
 ```
 
-### 2. Declare `Migrate*` functions in `*_migrate.go` files
+### 2. Declare `MigrateXxx` functions in `*_migrate.go` files
 
-Write exported `Migrate*` functions matching `func(t *mkit.TableBuilder)` inside any `*_migrate.go` file in a non-`main` package (for example, `internal/schema/users_migrate.go` or alongside your domain files):
+Write exported `MigrateXxx` functions matching `func(t *mkit.TableBuilder)` inside any `*_migrate.go` file in a non-`main` package (for example, `internal/schema/users_migrate.go` or alongside your domain files):
 
 ```go
 // internal/schema/users_migrate.go
@@ -152,19 +164,19 @@ operations:
         - published
 ```
 
-### 4. Preview SQL offline
+### 4. Preview SQL
 
-Inspect the exact SQL that will run for a specific version — no database connection required:
+Inspect the exact SQL that will run for a specific version:
 
 ```bash
-# Show UP SQL (pass --dialect postgres, --dialect mysql, or --dialect sqlite)
+# Show UP SQL (pass --dialect <dialect name>)
 mkit preview 0001 --dialect postgres
 
 # Show both UP and inferred DOWN (rollback) SQL
 mkit preview 0001 --dialect postgres --down
 ```
 
-_(If you set `dialect: postgres`, `dialect: mysql`, or `dialect: sqlite` in `mkit.config.yml`, you can omit `--dialect`.)_
+_(If you set `dialect: ` in `mkit.config.yml`, you can omit `--dialect`.)_
 
 ### 5. Apply, check status, and roll back
 
@@ -172,10 +184,6 @@ Point `DATABASE_URL` (or pass `--dsn`) at your PostgreSQL, MySQL, or SQLite data
 
 ```bash
 export DATABASE_URL="postgres://postgres:postgres@localhost:5432/myapp?sslmode=disable"
-# or for MySQL:
-# export DATABASE_URL="mysql://root:secret@localhost:3306/myapp"
-# or for SQLite:
-# export DATABASE_URL="./myapp.db"
 
 mkit status     # shows 0001_initial_schema as pending (read-only)
 mkit up         # applies all pending changelogs in order
@@ -193,21 +201,21 @@ Because `cmd/mkit` bundles pure-Go drivers for PostgreSQL (`pgx/v5/stdlib`), MyS
 
 All column methods on `*mkit.TableBuilder` return a `*mkit.ColumnBuilder` for fluent chaining.
 
-| Builder Method               | Canonical Type | PostgreSQL SQL        | MySQL 8.0+ SQL           | SQLite 3.35+ SQL     | Notes                                                                |
-| ---------------------------- | -------------- | --------------------- | ------------------------ | -------------------- | -------------------------------------------------------------------- |
-| `StringColumn(name)`         | `string`       | `TEXT` / `VARCHAR(n)` | `TEXT` / `VARCHAR(n)`    | `TEXT`               | Use `.MaxLen(n)` for `VARCHAR(n)` (required on MySQL key columns)    |
-| `IntColumn(name)`            | `int`          | `INTEGER`             | `INT`                    | `INTEGER`            | Supports `.AutoIncrement(strict)`                                    |
-| `Int64Column(name)`          | `int64`        | `BIGINT`              | `BIGINT`                 | `INTEGER`            | Supports `.AutoIncrement(strict)`                                    |
-| `Float64Column(name)`        | `float64`      | `DOUBLE PRECISION`    | `DOUBLE`                 | `REAL`               |                                                                      |
-| `DecimalColumn(name, p, s)`  | `decimal`      | `NUMERIC(p, s)`       | `DECIMAL(p, s)`          | `NUMERIC`            | Requires `p > 0`, `0 <= s <= p`                                      |
-| `BoolColumn(name)`           | `bool`         | `BOOLEAN`             | `BOOLEAN`                | `INTEGER`            |                                                                      |
-| `DateTimeColumn(name)`       | `datetime`     | `TIMESTAMPTZ`         | `DATETIME(6)`            | `TEXT`               | TZ-aware on PG, microsecond on MySQL, ISO-8601 UTC string on SQLite  |
-| `DateColumn(name)`           | `date`         | `DATE`                | `DATE`                   | `TEXT`               | Calendar date                                                        |
-| `BytesColumn(name)`          | `bytes`        | `BYTEA`               | `LONGBLOB`               | `BLOB`               | Binary data                                                          |
-| `UUIDColumn(name)`           | `uuid`         | `UUID`                | `CHAR(36)`               | `TEXT`               |                                                                      |
-| `JSONColumn(name)`           | `json`         | `JSONB`               | `JSON`                   | `TEXT`               |                                                                      |
-| `EnumColumn(name, vals...)`  | `enum`         | `TEXT` + `CHECK`      | `VARCHAR(255)` + `CHECK` | `TEXT` + `CHECK`     | Editable without rebuilding enum types; requires ≥ 1 unique value    |
-| `CustomColumn(name, rawSQL)` | `custom`       | `<rawSQL>` verbatim   | `<rawSQL>` verbatim      | `<rawSQL>` verbatim  | Escape hatch for vendor-specific types (e.g. `INET`, `VECTOR(1536)`) |
+| Builder Method               | Canonical Type | PostgreSQL SQL        | MySQL 8.0+ SQL           | SQLite 3.35+ SQL    | Notes                                                                |
+| ---------------------------- | -------------- | --------------------- | ------------------------ | ------------------- | -------------------------------------------------------------------- |
+| `StringColumn(name)`         | `string`       | `TEXT` / `VARCHAR(n)` | `TEXT` / `VARCHAR(n)`    | `TEXT`              | Use `.MaxLen(n)` for `VARCHAR(n)` (required on MySQL key columns)    |
+| `IntColumn(name)`            | `int`          | `INTEGER`             | `INT`                    | `INTEGER`           | Supports `.AutoIncrement(strict)`                                    |
+| `Int64Column(name)`          | `int64`        | `BIGINT`              | `BIGINT`                 | `INTEGER`           | Supports `.AutoIncrement(strict)`                                    |
+| `Float64Column(name)`        | `float64`      | `DOUBLE PRECISION`    | `DOUBLE`                 | `REAL`              |                                                                      |
+| `DecimalColumn(name, p, s)`  | `decimal`      | `NUMERIC(p, s)`       | `DECIMAL(p, s)`          | `NUMERIC`           | Requires `p > 0`, `0 <= s <= p`                                      |
+| `BoolColumn(name)`           | `bool`         | `BOOLEAN`             | `BOOLEAN`                | `INTEGER`           |                                                                      |
+| `DateTimeColumn(name)`       | `datetime`     | `TIMESTAMPTZ`         | `DATETIME(6)`            | `TEXT`              | TZ-aware on PG, microsecond on MySQL, ISO-8601 UTC string on SQLite  |
+| `DateColumn(name)`           | `date`         | `DATE`                | `DATE`                   | `TEXT`              | Calendar date                                                        |
+| `BytesColumn(name)`          | `bytes`        | `BYTEA`               | `LONGBLOB`               | `BLOB`              | Binary data                                                          |
+| `UUIDColumn(name)`           | `uuid`         | `UUID`                | `CHAR(36)`               | `TEXT`              |                                                                      |
+| `JSONColumn(name)`           | `json`         | `JSONB`               | `JSON`                   | `TEXT`              |                                                                      |
+| `EnumColumn(name, vals...)`  | `enum`         | `TEXT` + `CHECK`      | `VARCHAR(255)` + `CHECK` | `TEXT` + `CHECK`    | Editable without rebuilding enum types; requires ≥ 1 unique value    |
+| `CustomColumn(name, rawSQL)` | `custom`       | `<rawSQL>` verbatim   | `<rawSQL>` verbatim      | `<rawSQL>` verbatim | Escape hatch for vendor-specific types (e.g. `INET`, `VECTOR(1536)`) |
 
 ### Column Modifiers (`*ColumnBuilder`)
 
@@ -267,13 +275,7 @@ Passing an empty name (`""`) generates a deterministic default name (for column-
 ```go
 func MigrateMemberships(t *mkit.TableBuilder) {
 	t.TableName("memberships")
-	t.Int64Column("org_id").NotNull().References("orgs", "id").OnDelete(mkit.Cascade)
-	t.Int64Column("user_id").NotNull().References("users", "id").OnDelete(mkit.Cascade)
-	t.IntColumn("seat_number").NotNull()
-	t.StringColumn("invite_code").MaxLen(64)
-	t.JSONColumn("metadata")
-	t.DateTimeColumn("created_at").NotNull()
-	t.DateTimeColumn("deleted_at")
+	...
 
 	t.PrimaryKey("org_id", "user_id")                                 // composite PK (marks columns NOT NULL)
 	t.Unique("", "org_id", "seat_number")                             // default: uq_memberships_org_id_seat_number
@@ -302,6 +304,7 @@ func MigrateMemberships(t *mkit.TableBuilder) {
 ```
 
 Available `*IndexBuilder` methods:
+
 - `.Col(name)` / `.Expr(sqlExpr)` — Append column or raw SQL expression keys.
 - `.Asc()` / `.Desc()` / `.NullsFirst()` / `.NullsLast()` / `.OpClass(name)` — Apply sort order, NULL ordering, or operator class to the most recently added key.
 - `.Method(mkit.IndexMethod)` — Set access method (`IndexBTree`, `IndexGIN`, `IndexGiST`, `IndexSPGiST`, `IndexHash`, `IndexBRIN`).
@@ -346,7 +349,7 @@ Generated YAML files include a reminder header with these rules:
 
 ### Custom `raw_sql` & Non-Transactional Migrations
 
-For data backfills, Row-Level Security (RLS) policies, extensions, triggers, views, or statements PostgreSQL forbids inside a transaction, you can use `type: raw_sql` either **standalone** or **inline** between generated schema operations:
+For data backfills, Row-Level Security (RLS) policies, extensions, triggers, views, or statements a database forbids inside a transaction (such as PostgreSQL `CREATE INDEX CONCURRENTLY` or SQLite `VACUUM`), you can use `type: raw_sql` either **standalone** or **inline** between generated schema operations:
 
 ```bash
 # Create a numbered raw_sql template (defaults to transactional: true) without scanning Go migrators:
@@ -392,7 +395,7 @@ All fields are optional; CLI flags always override values from `mkit.config.yml`
 
 ```yaml
 # Explicit dialect/provider name (e.g. "postgres", "mysql", "sqlite").
-# Required for offline "mkit preview"; optional for DB commands when inferable from DSN.
+# Required for "mkit preview"; optional for DB commands when inferable from DSN.
 dialect: postgres
 
 # Optional Go import path for a third-party mkit.Provider package.
@@ -405,7 +408,7 @@ migrations_dir: ./migrations
 # File prefix style: "sequential" (default) or "timestamp".
 numbering: sequential
 
-# Go package patterns scanned for *_migrate.go Migrate* functions (default: ["."]).
+# Go package patterns scanned for *_migrate.go MigrateXxx functions (default: ["."]).
 packages:
   - ./internal/schema
   - ./internal/billing/schema
@@ -431,16 +434,16 @@ Raw DSNs are never printed in error messages or written to temporary harness fil
 
 ## CLI Reference (`cmd/mkit`)
 
-| Command                  | Purpose                                                                          | Touches DB?      | Runs Go migrators? |
-| ------------------------ | -------------------------------------------------------------------------------- | ---------------- | ------------------ |
-| `mkit init`              | Create `mkit.config.yml` and migrations directory                                | No               | No                 |
-| `mkit inspect`           | List discovered `Migrator` functions and validate schema (`--verbose` prints schema YAML) | No               | Yes                |
+| Command                  | Purpose                                                                                                                     | Touches DB?      | Runs Go migrators?     |
+| ------------------------ | --------------------------------------------------------------------------------------------------------------------------- | ---------------- | ---------------------- |
+| `mkit init`              | Create `mkit.config.yml` and migrations directory                                                                           | No               | No                     |
+| `mkit inspect`           | List discovered `Migrator` functions and validate schema (`--verbose` prints schema YAML)                                   | No               | Yes                    |
 | `mkit generate <name>`   | Diff migrators against changelogs and write next YAML file (`--empty` creates a `raw_sql` template; aliases: `gen`, `diff`) | No               | Yes (unless `--empty`) |
-| `mkit preview <version>` | Print rendered UP SQL (`--down` also prints inferred DOWN SQL)                   | No               | No                 |
-| `mkit check`             | Verify Go migrators match stored YAML changelogs (non-zero exit on drift)        | Only with `--db` | Yes                |
-| `mkit up`                | Apply pending YAML changelogs (`--steps N` to limit, `--force` to bypass checksum mismatches) | Yes              | No                 |
-| `mkit down [steps]`      | Roll back last `N` applied migrations (default `1`, `--force` to bypass checksum mismatches)  | Yes              | No                 |
-| `mkit status`            | Print `VERSION / NAME / STATE / APPLIED AT` table                                | Yes (read-only)  | No                 |
+| `mkit preview <version>` | Print rendered UP SQL (`--down` also prints inferred DOWN SQL)                                                              | No               | No                     |
+| `mkit check`             | Verify Go migrators match stored YAML changelogs (non-zero exit on drift)                                                   | Only with `--db` | Yes                    |
+| `mkit up`                | Apply pending YAML changelogs (`--steps N` to limit, `--force` to bypass checksum mismatches)                               | Yes              | No                     |
+| `mkit down [steps]`      | Roll back last `N` applied migrations (default `1`, `--force` to bypass checksum mismatches)                                | Yes              | No                     |
+| `mkit status`            | Print `VERSION / NAME / STATE / APPLIED AT` table                                                                           | Yes (read-only)  | No                     |
 
 ### Common CLI Workflows
 
@@ -467,13 +470,6 @@ mkit up --force
 # Use a non-default config file or migrations directory
 mkit status --config ./configs/mkit.yml --dir ./db/migrations
 ```
-
-### Read-Only Safety & Lazy Tracking Table
-
-- `mkit status`, `mkit check --db`, `mkit down`, and `mkit up` (when 0 migrations are pending) are strictly read-only and **never** create a tracking table in an empty database.
-- `mkit status` on a fresh database simply reports all YAML changelogs as `pending`.
-- `mkit down` when 0 migrations are applied fails with `ErrNoAppliedMigrations`.
-- Built-in providers lazily create their internal `mkit_migrations` table on the first pending migration applied by `up` (atomically inside the migration transaction in PostgreSQL and SQLite; note that MySQL implicitly commits on DDL statements).
 
 ---
 
@@ -587,9 +583,9 @@ func TestMigrationsInSync(t *testing.T) {
 }
 ```
 
-### Offline SQL Preview & Low-Level Primitives
+### SQL Preview & Low-Level Primitives
 
-- `mkit.Preview(migFS, postgres.New(), "0001")` / `mkit.PreviewDir("./migrations", postgres.New(), "0001")` / `runner.Preview("0001")` — Returns `*mkit.MigrationPreview` containing both `.Up` and `.Down` SQL slices without opening a DB connection.
+- `mkit.Preview(migFS, postgres.New(), "0001")` / `mkit.PreviewDir("./migrations", postgres.New(), "0001")` / `runner.Preview("0001")` — Returns `*mkit.MigrationPreview` containing both `.Up` and `.Down` SQL slices.
 - `mkit.Collect(migrators...)` — Validates and normalizes `Migrator` functions into a `*mkit.Schema`.
 - `mkit.Diff(prev, next, resolver)` — Produces an upward `*mkit.Changelog` (pass `mkit.NewPromptResolver(os.Stdin, os.Stdout)` for interactive rename resolution or `nil` for non-interactive drops).
 - `mkit.Apply(base, cl)` / `mkit.Replay(changelogs...)` — Applies changelogs in memory to validate or reconstruct schema state.
@@ -644,21 +640,21 @@ To use a custom third-party provider with the `mkit` CLI:
 
 All exported errors can be checked with `errors.Is`:
 
-| Error Sentinel           | When It Occurs                                                                                                                                                                    |
-| ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ErrInvalidSchema`       | Invalid `Migrator` declaration (missing table name, duplicate columns/indexes, unknown FK target, circular FK dependency) or `Runner.CheckSync` called with no registered migrators. |
-| `ErrNoChanges`           | `Diff` or `Generate` found no schema differences between existing changelogs and migrators.                                                                                          |
-| `ErrInvalidOperation`    | Malformed YAML changelog, invalid hand-edited operation during `Apply`/`Replay`, invalid step count (`<= 0`), or unsupported column/operation option.                             |
-| `ErrUnknownDialect`      | Dialect name not registered or cannot be inferred from the DSN.                                                                                                                   |
-| `ErrUnknownProvider`     | Provider name not registered when calling `OpenProvider`.                                                                                                                         |
-| `ErrChecksumMismatch`    | An already-applied YAML changelog was modified on disk after execution.                                                                                                           |
-| `ErrMissingChangelog`    | Requested version does not exist in `Preview`, or a version recorded in the DB is missing from the changelog filesystem.                                                          |
-| `ErrNoAppliedMigrations` | `Runner.Down` called when zero migrations have been applied.                                                                                                                      |
-| `ErrMigrationFailed`       | Provider failed while executing DDL, committing a transaction, querying history, or detected out-of-order applied history.                                                        |
-| `ErrIrreversibleMigration` | Attempting to render or run a rollback for a changelog containing an irreversible `raw_sql` operation (omitted `down`).                                                           |
-| `ErrNotSynced`           | Always wrapped by `*SyncError` returned from `Runner.CheckSync` / `Runner.CheckDBSync`.                                                                                           |
-| `ErrPendingMigrations`   | Wrapped by `*SyncError` when unapplied YAML changelogs exist.                                                                                                                     |
-| `ErrSchemaDrift`         | Returned by `DriftReport.Err()` and wrapped by `*SyncError` when Go migrators differ from replayed YAML changelogs.                                                                  |
+| Error Sentinel             | When It Occurs                                                                                                                                                                       |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `ErrInvalidSchema`         | Invalid `Migrator` declaration (missing table name, duplicate columns/indexes, unknown FK target, circular FK dependency) or `Runner.CheckSync` called with no registered migrators. |
+| `ErrNoChanges`             | `Diff` or `Generate` found no schema differences between existing changelogs and migrators.                                                                                          |
+| `ErrInvalidOperation`      | Malformed YAML changelog, invalid hand-edited operation during `Apply`/`Replay`, invalid step count (`<= 0`), or unsupported column/operation option.                                |
+| `ErrUnknownDialect`        | Dialect name not registered or cannot be inferred from the DSN.                                                                                                                      |
+| `ErrUnknownProvider`       | Provider name not registered when calling `OpenProvider`.                                                                                                                            |
+| `ErrChecksumMismatch`      | An already-applied YAML changelog was modified on disk after execution.                                                                                                              |
+| `ErrMissingChangelog`      | Requested version does not exist in `Preview`, or a version recorded in the DB is missing from the changelog filesystem.                                                             |
+| `ErrNoAppliedMigrations`   | `Runner.Down` called when zero migrations have been applied.                                                                                                                         |
+| `ErrMigrationFailed`       | Provider failed while executing DDL, committing a transaction, querying history, or detected out-of-order applied history.                                                           |
+| `ErrIrreversibleMigration` | Attempting to render or run a rollback for a changelog containing an irreversible `raw_sql` operation (omitted `down`).                                                              |
+| `ErrNotSynced`             | Always wrapped by `*SyncError` returned from `Runner.CheckSync` / `Runner.CheckDBSync`.                                                                                              |
+| `ErrPendingMigrations`     | Wrapped by `*SyncError` when unapplied YAML changelogs exist.                                                                                                                        |
+| `ErrSchemaDrift`           | Returned by `DriftReport.Err()` and wrapped by `*SyncError` when Go migrators differ from replayed YAML changelogs.                                                                  |
 
 ---
 

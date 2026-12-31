@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-31
+
 ### Added
 - Standalone Go module `github.com/is-adjekofori/mkit` extracted from `github.com/is-adjekofori/gokit` with full commit history preserved.
 - Core `mkit` package (zero `database/sql` dependency): function-based declarative `Migrator` (`type Migrator func(t *TableBuilder)`) and schema builder (`*TableBuilder`, `*ColumnBuilder`, `*ForeignKeyBuilder`, fluent `*IndexBuilder`), `AutoIncrement(strict bool)`, generated columns (`GeneratedStored`, `GeneratedVirtual`), partial/covering/expression/ordered/method/`NULLS NOT DISTINCT` indexes, upward-only editable YAML changelogs, interactive `RenameResolver` + `Diff`, `Apply`/`Replay`/`StepChangelog`, `OpRawSQL` (`type: raw_sql` with optional `dialect` guard and three-state `down` / `ErrIrreversibleMigration`), top-level `transactional: false`, `GenerateEmpty`, offline `Preview`/`PreviewDir`, offline drift detection (`CheckDrift`/`CheckDriftDir`/`DriftReport`), `Dialect` & `Provider` contracts, and `Runner` (`NewRunner`, `NewRunnerFS`, `Register`, `WithForce`, `CheckSync`, `CheckDBSync`).
@@ -15,3 +17,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `dialect/sqlite` subpackage (`github.com/is-adjekofori/mkit/dialect/sqlite`): SQLite 3.35+ `Dialect` and SQL-driver-free `Provider` over `*sql.DB` with double-quoted identifiers, inline `INTEGER PRIMARY KEY AUTOINCREMENT`, `STORED`/`VIRTUAL` generated columns, expression and partial `WHERE` indexes, automatic 12-step temporary-table rebuilds for unsupported `ALTER TABLE` mutations (with `PRAGMA foreign_keys = OFF` / `PRAGMA foreign_key_check` bracketing on a pinned `*sql.Conn`), no-op avoidance for SQLite-equivalent edits, read-only `LoadApplied` via `sqlite_master`, lazy `mkit_migrations` bootstrap, and non-transactional execution.
 - `cmd/mkit` CLI (`init`, `inspect [--verbose]`, `generate <name> [--empty] [--dry-run] [--no-prompt]`, `preview <version> [--down]`, `check [--db] [--verbose]`, `up [--steps N] [--force]`, `down [steps] [--force]`, `status`) with Go `*_test.go`-style `Migrate*` function discovery in `*_migrate.go` files, bundled pure-Go (zero CGO) PostgreSQL (`pgx/v5/stdlib`), MySQL (`go-sql-driver/mysql`), and SQLite (`modernc.org/sqlite`) execution, plus optional `--provider-import` custom provider harness support.
 - User-facing Agent Skill under `.agents/skills/mkit/` installable via `npx skills add is-adjekofori/mkit`.
+
+[Unreleased]: https://github.com/is-adjekofori/mkit/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/is-adjekofori/mkit/releases/tag/v0.1.0

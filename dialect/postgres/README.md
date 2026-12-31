@@ -4,7 +4,7 @@
 
 Importing this package automatically registers the `"postgres"` dialect (and `"postgresql"` alias) with `mkit.RegisterDialect`.
 
-> For the full schema builder, YAML changelog workflow, and `cmd/mkit` CLI guide, see [`mkit/README.md`](../../README.md).
+> For the full schema builder, YAML changelog workflow, and `cmd/mkit` CLI guide, see [`README.md`](../../README.md).
 
 ## Usage
 
